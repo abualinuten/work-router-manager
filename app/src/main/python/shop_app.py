@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.7'
+VERSION = '1.8'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -446,7 +446,7 @@ def _guest_nets(c):
 
 def shop_setup(body):
     """أول مرة: يحفظ راوتر المحل (العنوان من البوابة الحالية، والاسم من الواي فاي الحالي) وباسورد صفحته،
-    ثم يتأكد من وضع القائمة السوداء. لا يحذف أحداً ولا يغيّر شبكة المحل الرئيسية."""
+    ويقرأ وضع الحماية بدون ما يغيّره. لا يحذف أحداً ولا يغيّر شبكة المحل الرئيسية."""
     pwd = str(body.get('password') or '')
     if not SHOP['ssid']:
         raise ValueError('لم أعرف اسم الواي فاي المتصل به الهاتف.\nاسمح للتطبيق بإذن «الموقع» ثم جرّب، لأن أندرويد لا يعطي اسم الشبكة بدونه.')
@@ -473,16 +473,15 @@ def shop_setup(body):
             lines.append('✔ نوع الراوتر: %s' % model)
     except Exception:
         pass
-    if ac.enable and ac.mode == 'whitelist' and not body.get('force'):
-        raise Warn('الراوتر يعمل الآن بالقائمة البيضاء (لا نت إلا للمسجّلين).\n'
-                   'وضع المحل يحتاج «القائمة السوداء»: الكل عنده نت إلا من تحجبه.\n'
-                   'التحويل لا يحذف أحداً، لكن أي جهاز غير مسجّل على شبكتك الرئيسية سيأخذ نتاً أيضاً.')
-    if not (ac.enable and ac.mode == 'blacklist'):
-        with rlock('shop'):
-            call(r, lambda c: c.set_access_control(enable=True, mode='blacklist'))
-        lines.append('✔ شُغّلت الحماية بوضع القائمة السوداء (لم يُحجب أحد).')
+    # ما نغيّر وضع الحماية أبداً: التطبيق يشتغل على الوضع اللي عندك
+    _MODE.update(t=time.time(), v=_mode_of(ac))
+    if _MODE['v'] == 'white':
+        lines.append('✔ الراوتر باقي على القائمة البيضاء مثل ما هو.\n'
+                     'الزبون الجديد يوصلك إشعاره، ويصير عنده نت لما تضغط الوقت (التطبيق يضيفه للقائمة البيضاء باسم «زبون»).')
+    elif _MODE['v'] == 'black':
+        lines.append('✔ الحماية تعمل بالقائمة السوداء: الزبون عنده نت فوراً، والإطلاع يحجبه.')
     else:
-        lines.append('✔ الحماية تعمل بالقائمة السوداء أصلاً.')
+        lines.append('⚠️ الحماية (Access Control) مطفأة بالراوتر، فالحجب ما يشتغل. ما غيّرت شي.')
     g = [n for n in nets if n['enable']]
     if g:
         lines.append('✔ شبكة الضيوف تعمل: «%s».' % g[0]['ssid'])
@@ -491,15 +490,86 @@ def shop_setup(body):
     return '\n'.join(lines)
 
 
+_MODE = {'t': 0, 'v': ''}
+
+
+def _mode_of(ac):
+    if not ac.enable:
+        return 'off'
+    return 'white' if ac.mode == 'whitelist' else 'black'
+
+
+def shop_mode(r):
+    """وضع الحماية بالراوتر (نقرأه كل دقيقتين بس): white / black / off."""
+    if time.time() - _MODE['t'] > 120 or not _MODE['v']:
+        with rlock('shop'):
+            ac = call(r, lambda c: c.get_access_control())
+        _MODE.update(t=time.time(), v=_mode_of(ac))
+    return _MODE['v']
+
+
+WL = 'admin/access_control?form=white_list'
+
+
+def wl_rows(c):
+    data = c.request(WL, 'operation=load')
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get('list') or []
+    return []
+
+
+def wl_find(rows, mac):
+    mac = norm_mac(mac)
+    for i, row in enumerate(rows):
+        if norm_mac(row.get('mac')) == mac:
+            return i, row
+    return None, None
+
+
+def wl_add(c, mac, name):
+    mac = norm_mac(mac)
+    if not re.fullmatch(r'([0-9A-F]{2}-){5}[0-9A-F]{2}', mac):
+        raise ValueError('عنوان MAC غير صحيح')
+    rows = wl_rows(c)
+    if wl_find(rows, mac)[1] is not None:
+        return
+    c.request(WL, urlencode({'operation': 'insert',
+                             'new': json.dumps({'name': (name or mac)[:64], 'mac': mac}, ensure_ascii=False),
+                             'index': 0}))
+    if wl_find(wl_rows(c), mac)[1] is None:
+        raise RuntimeError('الراوتر قبل الطلب لكنه ما حفظ الزبون بالقائمة البيضاء (بيها الآن %d جهاز، يمكن امتلأت)'
+                           % len(rows))
+
+
+def wl_remove(c, mac):
+    rows = wl_rows(c)
+    i, row = wl_find(rows, mac)
+    if row is None:
+        return
+    c.request(WL, urlencode({'operation': 'remove', 'key': row['mac'], 'index': i}))
+    if wl_find(wl_rows(c), mac)[1] is not None:
+        raise RuntimeError('الراوتر ما حذف الزبون من القائمة البيضاء')
+
+
 def shop_read():
     """يقرأ زبائن شبكة الضيوف والمحجوبين، ويحدّث الجلسات. يرجع (الحالة، أحداث جديدة للتنبيه)."""
     r = shop_router()
     if not shop_here():
         return {'ok': False, 'away': True, 'name': r['name'], 'ssid': r['ssid'], 'cur_ssid': SHOP['ssid']}, []
+    mode = shop_mode(r)
     with rlock('shop'):
         st = call(r, lambda c: c.get_status())
-        blocked = call(r, lambda c: c.get_blocked_devices())
+        if mode == 'white':
+            wl = {norm_mac(x.get('mac')) for x in call(r, wl_rows)}
+            blocked = []
+        else:
+            wl = set()
+            blocked = call(r, lambda c: c.get_blocked_devices())
     bl = {norm_mac(str(b.macaddr)): b.hostname or '' for b in blocked}
+    if mode == 'white':
+        bl = dict((m, v.get('label', '')) for m, v in (load_cfg().get('shop_refused') or {}).items())
     now = time.time()
     events = []
     guests = []
@@ -521,6 +591,8 @@ def shop_read():
             mac = norm_mac(d.macaddr)
             if mac in bl:
                 continue                      # محجوب نهائياً: لا جلسة ولا تنبيه
+            if mode == 'white' and mac in wl and mac not in (cfg.get('shop_wl') or {}):
+                continue                      # جهاز مسجّل عندك بالقائمة البيضاء: مو زبون
             live.add(mac)
             s = sess.get(mac)
             if not s:
@@ -537,6 +609,7 @@ def shop_read():
             v = vendor(mac)
             guests.append({'mac': mac, 'label': s['label'], 'host': d.hostname or '', 'since': s['since'],
                            'until': s.get('until', 0), 'back': s.get('back', False),
+                           'allowed': mode != 'white' or mac in wl,
                            'vendor': v, 'random': is_random(mac)})
             seen[mac] = {'label': s['label'], 'last': int(now)}
         for mac, s in list(sess.items()):
@@ -551,7 +624,8 @@ def shop_read():
         save_cfg(cfg)
     guests.sort(key=lambda g: g['since'])
     blist = [{'mac': m, 'label': (seen.get(m) or {}).get('label') or n or m} for m, n in bl.items()]
-    return {'ok': True, 'name': r['name'], 'ssid': r['ssid'], 'guests': guests, 'blocked': blist,
+    return {'ok': True, 'name': r['name'], 'ssid': r['ssid'], 'guests': guests, 'blocked': blist, 'mode': mode,
+            'wl_added': len(cfg.get('shop_wl') or {}),
             'guest_on': bool(getattr(st, 'guest_2g_enable', False) or getattr(st, 'guest_5g_enable', False)),
             'last_min': cfg.get('shop_last_min') or 60, 'pc': bool(cfg.get('shop_pc'))}, events
 
@@ -593,7 +667,9 @@ def shop_poll():
             title = ('🔁 رجع زبون سابق: ' + s['label'] + ' (' + _ago(s.get('last')) + ')') if s.get('back') \
                 else ('🆕 زبون جديد: ' + s['label'])
             notes.append({'type': 'shop_new', 'router': 'shop', 'mac': mac, 'title': title,
-                          'text': dev + ' — النت يعمل عنده الآن. كم تعطيه وقت؟', 'actions': acts})
+                          'text': dev + (' — ما عنده نت لحد ما تعطيه وقت.' if _MODE['v'] == 'white'
+                                         and mac not in (load_cfg().get('shop_wl') or {})
+                                         else ' — النت يعمل عنده الآن. كم تعطيه وقت؟'), 'actions': acts})
         elif kind == 'end':
             acts = [{'label': '+نص ساعة', 'body': {'action': 'shop_time', 'mac': mac, 'minutes': 30, 'extend': True}},
                     {'label': '+ساعة', 'body': {'action': 'shop_time', 'mac': mac, 'minutes': 60, 'extend': True}},
@@ -620,7 +696,18 @@ def shop_time(mac, minutes, extend=False):
             cfg['shop_last_min'] = minutes
         save_cfg(cfg)
         lab = s['label']
-    return '%s: %s %s، حتى %s' % (lab, 'مُدّد' if extend else 'أُعطي', _tm(minutes), fmt(s['until'], '%H:%M'))
+    note = ''
+    r = shop_router()
+    if shop_mode(r) == 'white' and mac not in (load_cfg().get('shop_wl') or {}):
+        # القائمة البيضاء: النت يصير عنده لما نضيفه (مرة وحدة، وبعدها التمديد ما يكتب شي)
+        with rlock('shop'):
+            call(r, lambda c: wl_add(c, mac, lab))
+        with SHOP_LOCK:
+            cfg = load_cfg()
+            cfg.setdefault('shop_wl', {})[mac] = lab
+            save_cfg(cfg)
+        note = ' وصار عنده نت'
+    return ('%s: %s %s، حتى %s' + note) % (lab, 'مُدّد' if extend else 'أُعطي', _tm(minutes), fmt(s['until'], '%H:%M'))
 
 
 def shop_remove(macs):
@@ -632,12 +719,23 @@ def shop_remove(macs):
     with SHOP_LOCK:
         cfg, sess, seen = _shop_data()
         labels = {m: (sess.get(m) or seen.get(m) or {}).get('label') or m for m in macs}
+    white = shop_mode(r) == 'white'
+    mine = load_cfg().get('shop_wl') or {}
     for mac in macs:
         try:
             if is_my_phone(r, mac):
                 raise ValueError('هذا هاتفك')
-            with rlock('shop'):
-                call(r, lambda c: c.block_device(mac, labels[mac]))
+            if white:
+                # القائمة البيضاء: نشيل الزبون منها بس إذا التطبيق هو اللي ضافه، وما نلمس أجهزتك المسجّلة
+                with rlock('shop'):
+                    on_wl = wl_find(call(r, wl_rows), mac)[1] is not None
+                    if on_wl and mac not in mine:
+                        raise ValueError('هذا جهاز مسجّل عندك بالقائمة البيضاء، ما أشيله')
+                    if on_wl:
+                        call(r, lambda c: wl_remove(c, mac))
+            else:
+                with rlock('shop'):
+                    call(r, lambda c: c.block_device(mac, labels[mac]))
             done.append(labels[mac])
         except Exception as e:
             fail.append('%s: %s' % (labels[mac], str(e)[:80]))
@@ -647,6 +745,9 @@ def shop_remove(macs):
             if labels[mac] in done:
                 sess.pop(mac, None)
                 seen.setdefault(mac, {})['blocked'] = int(time.time())
+                if white:
+                    cfg.setdefault('shop_refused', {})[mac] = {'label': labels[mac], 't': int(time.time())}
+                    (cfg.get('shop_wl') or {}).pop(mac, None)
         save_cfg(cfg)
     if fail and not done:
         raise ValueError('لم يُحجب:\n' + '\n'.join(fail))
@@ -657,9 +758,39 @@ def shop_remove(macs):
 def shop_unblock(mac):
     r = shop_router()
     mac = norm_mac(mac)
+    cfg = load_cfg()
+    if mac in (cfg.get('shop_refused') or {}):
+        cfg['shop_refused'].pop(mac)
+        save_cfg(cfg)
+        if shop_mode(r) == 'white':
+            return 'رُفع الحجب. إذا اتصل من جديد يطلع لك إشعار وتعطيه وقت.'
     with rlock('shop'):
         call(r, lambda c: c.unblock_device(mac))
     return 'رُفع الحجب. يقدر يتصل من جديد ويطلع لك إشعار.'
+
+
+def shop_wl_clean():
+    """تنظيف يدوي: يشيل من القائمة البيضاء الزبائن اللي التطبيق ضافهم وهم مو متصلين الآن. أجهزتك ما تنلمس."""
+    r = shop_router()
+    stt = shop_state()
+    if not stt.get('ok'):
+        raise Unreachable('لست على واي فاي المحل الآن')
+    live = {g['mac'] for g in stt['guests']}
+    mine = dict(load_cfg().get('shop_wl') or {})
+    gone = [m for m in mine if m not in live]
+    done = []
+    for mac in gone:
+        try:
+            with rlock('shop'):
+                call(r, lambda c: wl_remove(c, mac))
+            done.append(mac)
+        except Exception:
+            pass
+    cfg = load_cfg()
+    for mac in done:
+        (cfg.get('shop_wl') or {}).pop(mac, None)
+    save_cfg(cfg)
+    return 'شلت %d زبون قديم من القائمة البيضاء.' % len(done) if done else 'ماكو زبائن قدامى بالقائمة البيضاء'
 
 
 def shop_end_all():
@@ -788,6 +919,8 @@ def shop_action(a, body):
         return shop_unblock(body['mac'])
     if a == 'shop_end_all':
         return shop_end_all()
+    if a == 'shop_wl_clean':
+        return shop_wl_clean()
     if a == 'shop_label':
         with SHOP_LOCK:
             cfg, sess, seen = _shop_data()
