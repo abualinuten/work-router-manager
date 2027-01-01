@@ -110,10 +110,19 @@ public class MainActivity extends Activity {
         /** فتح صفحة الراوتر الحقيقية للدخول بيها، والتطبيق ياخذ الباسورد بعد نجاح الدخول. */
         @JavascriptInterface
         public void routerLogin(String gw) {
-            String g = gw == null ? "" : gw.replaceAll("[^0-9.]", "");
-            Intent i = new Intent(MainActivity.this, RouterLoginActivity.class)
-                    .putExtra(RouterLoginActivity.EXTRA_URL, "http://" + (g.isEmpty() ? "192.168.0.1" : g) + "/");
-            ui.post(() -> startActivityForResult(i, 51));
+            final String g = gw == null ? "" : gw.replaceAll("[^0-9.]", "");
+            new Thread(() -> {
+                String px = "";
+                try {
+                    Py.bindToWifi(MainActivity.this);
+                    px = Py.module(MainActivity.this).callAttr("router_proxy", g).toString();
+                } catch (Throwable ignored) {
+                }
+                Intent i = new Intent(MainActivity.this, RouterLoginActivity.class)
+                        .putExtra(RouterLoginActivity.EXTRA_PROXY, px)
+                        .putExtra(RouterLoginActivity.EXTRA_URL, "http://" + (g.isEmpty() ? "192.168.0.1" : g) + "/");
+                ui.post(() -> startActivityForResult(i, 51));
+            }).start();
         }
 
         /** تشغيل مراقبة الزبائن بعد الإعداد. */

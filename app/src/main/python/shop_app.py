@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.5'
+VERSION = '1.6'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -868,6 +868,80 @@ class H(BaseHTTPRequestHandler):
 
 
 _SRV = None
+
+# ---------------- وسيط صفحة الراوتر ----------------
+# بعض الهواتف ترسل طلبات صفحة الويب عبر بيانات الهاتف لما الواي فاي ما بيه إنترنت، فصفحة الراوتر ما تنفتح.
+# الحل: الصفحة تنفتح على 127.0.0.1، وبايثون (المربوط بالواي فاي) يوصّل كل طلب للراوتر كما هو.
+import http.client
+
+_PX = {'srv': None, 'target': '', 'until': 0}
+_HOP = {'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'te', 'trailer', 'upgrade',
+        'content-length', 'accept-encoding'}
+
+
+class PX(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *a):
+        pass
+
+    def _go(self):
+        if time.time() > _PX['until'] or not _PX['target']:
+            self.send_error(410)
+            return
+        tgt = _PX['target']
+        me = 'http://%s' % self.headers.get('Host', '')
+        n = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(n) if n else None
+        hd = {}
+        for k, v in self.headers.items():
+            if k.lower() in _HOP or k.lower() == 'host':
+                continue
+            if k.lower() in ('referer', 'origin'):
+                v = v.replace(me, 'http://' + tgt)
+            hd[k] = v
+        hd['Host'] = tgt
+        try:
+            c = http.client.HTTPConnection(tgt, 80, timeout=20)
+            c.request(self.command, self.path, body=body, headers=hd)
+            r = c.getresponse()
+            data = r.read()
+            c.close()
+        except Exception as e:
+            self.send_error(502, str(e)[:80])
+            return
+        ct = (r.getheader('Content-Type') or '').lower()
+        if any(t in ct for t in ('text/', 'javascript', 'json')):
+            data = data.replace(('http://' + tgt).encode(), me.encode())
+        self.send_response(r.status)
+        for k, v in r.getheaders():
+            if k.lower() in _HOP:
+                continue
+            if k.lower() == 'location':
+                v = v.replace('http://' + tgt, me)
+            if k.lower() == 'set-cookie':
+                v = re.sub(r';\s*domain=[^;]*', '', v, flags=re.I)
+            self.send_header(k, v)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST = do_HEAD = _go
+
+
+def router_proxy(target=''):
+    """يشغّل الوسيط لعشر دقائق ويرجع عنوانه. الهدف: العنوان المحفوظ أو المعطى (أرقام ونقاط بس)."""
+    t = re.sub(r'[^0-9.]', '', str(target or '')) or shop_cfg().get('lan') or SHOP['gw'] or '192.168.0.1'
+    _PX['target'], _PX['until'] = t, time.time() + 600
+    if _PX['srv'] is None:
+        _PX['srv'] = ThreadingHTTPServer(('127.0.0.1', 0), PX)
+        threading.Thread(target=_PX['srv'].serve_forever, daemon=True).start()
+    return 'http://127.0.0.1:%d/' % _PX['srv'].server_address[1]
+
+
+def router_proxy_stop():
+    _PX['until'] = 0
 
 
 def configure(files_dir, tz_offset=None):

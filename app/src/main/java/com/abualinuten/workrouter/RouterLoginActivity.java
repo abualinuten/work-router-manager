@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 public class RouterLoginActivity extends Activity {
 
     static final String EXTRA_URL = "url";
+    static final String EXTRA_PROXY = "proxy";
     static final String EXTRA_PASSWORD = "password";
     private static final Pattern STOK = Pattern.compile(";stok=[0-9A-Za-z]{6,}/");
 
@@ -54,7 +55,8 @@ public class RouterLoginActivity extends Activity {
         super.onCreate(b);
         Py.bindToWifi(this);
         String url = getIntent().getStringExtra(EXTRA_URL);
-        // عناوين نجرّبها بالترتيب: المحفوظ، بوابة الواي فاي، ثم اسم TP-Link المحلي
+        // عناوين نجرّبها بالترتيب: الوسيط داخل التطبيق (يمر عبر الواي فاي دائماً)، المحفوظ، البوابة، اسم TP-Link المحلي
+        addTry(getIntent().getStringExtra(EXTRA_PROXY));
         addTry(url);
         String[] w = ShopService.wifi(this);
         if (w[1] != null && !w[1].isEmpty()) addTry("http://" + w[1] + "/");
@@ -185,6 +187,12 @@ public class RouterLoginActivity extends Activity {
     @Override
     protected void onDestroy() {
         done = true;
+        new Thread(() -> {
+            try {
+                Py.module(getApplicationContext()).callAttr("router_proxy_stop");
+            } catch (Throwable ignored) {
+            }
+        }).start();
         if (web != null) {
             web.stopLoading();
             web.destroy();
