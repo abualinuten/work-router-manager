@@ -28,6 +28,7 @@ android {
         signingConfigs {
             create("fixed") {
                 storeFile = ks
+                storeType = "PKCS12"
                 storePassword = ksPass
                 keyAlias = System.getenv("SIGN_ALIAS") ?: "wr"
                 keyPassword = ksPass
