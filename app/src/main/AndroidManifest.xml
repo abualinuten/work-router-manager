@@ -30,6 +30,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".RouterLoginActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+
         <receiver android:name=".ActionReceiver" android:exported="false" />
 
         <receiver android:name=".BootReceiver" android:exported="true">

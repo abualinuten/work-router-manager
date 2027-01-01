@@ -2,6 +2,7 @@ package com.abualinuten.workrouter;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -106,11 +107,29 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** فتح صفحة الراوتر الحقيقية للدخول بيها، والتطبيق ياخذ الباسورد بعد نجاح الدخول. */
+        @JavascriptInterface
+        public void routerLogin(String gw) {
+            String g = gw == null ? "" : gw.replaceAll("[^0-9.]", "");
+            Intent i = new Intent(MainActivity.this, RouterLoginActivity.class)
+                    .putExtra(RouterLoginActivity.EXTRA_URL, "http://" + (g.isEmpty() ? "192.168.0.1" : g) + "/");
+            ui.post(() -> startActivityForResult(i, 51));
+        }
+
         /** تشغيل مراقبة الزبائن بعد الإعداد. */
         @JavascriptInterface
         public void startShop() {
             ui.post(() -> ShopService.start(MainActivity.this));
         }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != 51 || web == null) return;
+        String p = (res == RESULT_OK && data != null) ? data.getStringExtra(RouterLoginActivity.EXTRA_PASSWORD) : null;
+        String js = p == null ? "null" : org.json.JSONObject.quote(p);
+        web.evaluateJavascript("window.onRouterLogin&&onRouterLogin(" + js + ")", null);
     }
 
     @Override

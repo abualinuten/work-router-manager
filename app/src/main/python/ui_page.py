@@ -252,14 +252,24 @@ function shopSetup(){const w=wifiNow();
  <div class="plan">${w.ssid?'📶 الواي فاي: <b>'+esc(w.ssid)+'</b>':'<span style="color:var(--warn)">لم أعرف اسم الواي فاي.</span> <button class="mini ok" onclick="askLoc();setTimeout(shopSetup,2500)">اسمح بإذن الموقع</button>'}
   <br>🌐 الراوتر: <b class="mac">${esc(gw||'غير معروف')}</b> <button class="mini" onclick="$('ssl').parentNode.style.display='flex'">تغيير</button></div>
  <div class="fr" style="display:${gw?'none':'flex'}"><input class="in" id="ssl" dir="ltr" value="${esc(gw)}" placeholder="عنوان الراوتر (مثل 192.168.0.1)"></div>
- <div style="font-size:13px;margin-top:10px">الشي الوحيد اللي تكتبه، ومرة وحدة بس: <b>باسورد صفحة الراوتر</b> (ينحفظ على هاتفك فقط).</div>
+ <div style="font-size:13px;margin-top:10px">الشي الوحيد المطلوب، ومرة وحدة بس: تدخل لصفحة الراوتر بباسوردها، والتطبيق ياخذه منها وحده (ينحفظ على هاتفك فقط).</div>
+ <div class="row"><button class="btn b-ok grow" onclick="routerLogin('setup')">🌐 ادخل من صفحة الراوتر</button></div>
+ <details style="margin-top:8px"><summary style="color:var(--sub);font-size:13px">أو اكتب الباسورد هنا</summary>
  <div class="fr"><input class="in" id="ssp" type="password" placeholder="باسورد صفحة الراوتر"></div>
- <div class="row"><button class="btn b-ok grow" onclick="shopSetupGo()">حفظ وتشغيل</button></div>`)}
+ <div class="row"><button class="btn b-ghost grow" onclick="shopSetupGo()">حفظ وتشغيل</button></div></details>`)}
+let RLM='';
+function routerLogin(mode){RLM=mode;const gw=($('ssl')&&$('ssl').value)||wifiNow().gw||'';
+ if(window.Android&&Android.routerLogin)Android.routerLogin(gw);else toast('(معاينة) تنفتح صفحة الراوتر')}
+function onRouterLogin(p){if(!p){toast('ما صار دخول، ما تغيّر شي');return}
+ if(RLM==='setup'&&$('ssp')){$('ssp').value=p;shopSetupGo();return}
+ closeSh();act({action:'shop_password',password:p},null,{after:()=>{SHP={loading:true};render();shopLoad(true)}})}
 async function shopSetupGo(){const b={action:'shop_setup',name:'راوتر المحل',lan:$('ssl').value,password:$('ssp').value};
  if(BUSY)return;BUSY=true;toast('جارٍ الإعداد…');try{let j=await api(b);if(j.warn&&await dlg(j.warn+'\n\nأحوّله للقائمة السوداء؟',{ok:'تحويل',danger:true}))j=await api(Object.assign(b,{force:true}));BUSY=false;
   if(j.warn)return;await dlg(j.ok?j.message:(j.error||'تعذّر'),{info:true,danger:!j.ok});if(j.ok){SHOPON=true;closeSh();try{window.Android&&Android.startShop&&Android.startShop()}catch(e){}SHP={loading:true};go('guests');shopLoad()}}catch(e){BUSY=false;toast('فشل: '+e)}}
-function pwSheet(){openSh(`<h2>🔑 باسورد صفحة الراوتر</h2><div style="color:var(--sub);font-size:13px">يُحفظ على هاتفك فقط.</div><div class="fr"><input class="in" id="rpw" type="password" placeholder="الباسورد"></div>
- <div class="row"><button class="btn b-ok grow" onclick="act({action:'shop_password',password:$('rpw').value},null,{after:()=>{closeSh();shopLoad()}})">حفظ</button></div>`)}
+function pwSheet(){openSh(`<h2>🔑 باسورد صفحة الراوتر</h2><div style="color:var(--sub);font-size:13px">تدخل لصفحة الراوتر نفسها، ولما ينجح الدخول التطبيق ياخذ الباسورد وحده ويجرّب مرة وحدة بس. ينحفظ على هاتفك فقط.</div>
+ <div class="row"><button class="btn b-ok grow" onclick="routerLogin('pw')">🌐 ادخل من صفحة الراوتر</button></div>
+ <details style="margin-top:8px"><summary style="color:var(--sub);font-size:13px">أو اكتب الباسورد هنا</summary><div class="fr"><input class="in" id="rpw" type="password" placeholder="الباسورد"></div>
+ <div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_password',password:$('rpw').value},null,{after:()=>{closeSh();SHP={loading:true};render();shopLoad(true)}})">حفظ</button></div></details>`)}
 function settings(){openSh(`<h2>الإعدادات</h2>`+(SHOPON?`<button class="mi" onclick="pwSheet()">🔑 <span>باسورد صفحة الراوتر</span></button><button class="mi" onclick="shopPC()">🖥 <span>ربط برنامج الحاسبة</span><small>${SHP&&SHP.pc?'مربوط':''}</small></button><button class="mi" onclick="forget()">🗑 <span>إزالة راوتر المحل من التطبيق</span></button>`:`<button class="mi" onclick="shopSetup()">🏪 <span>إعداد راوتر المحل</span></button>`)
  +`<div class="sec">المظهر</div>`+segP('theme','auto',[['auto','تلقائي'],['light','فاتح'],['dark','داكن']])
  +`<div class="sec">حجم الخط والأزرار</div>`+segP('size','l',[['n','عادي'],['l','كبير'],['xl','أكبر']])
