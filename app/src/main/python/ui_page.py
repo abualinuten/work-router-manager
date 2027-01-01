@@ -201,7 +201,7 @@ async function act(body,ask,o){o=o||{};if(BUSY){toast('انتظر، أمر سا�
   if(o.after)o.after()}catch(e){BUSY=false;toast('فشل: '+e)}}
 function go(t){TAB=t;render();scrollTo(0,0)}
 function render(){$('view').innerHTML=!SHOPON?vWelcome():vShop()}
-function vWelcome(){return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">أهلاً 👋</h3><div style="font-size:14px;color:var(--sub)">هذا التطبيق يدير <b>شبكة الضيوف</b> في راوتر المحل: الزبون يصوّر الـQR وياخذ نت فوراً، ويجيك إشعار تعطيه وقت أو ترفضه. ولا يطلع أحد إلا بضغطة منك.</div><div class="row"><button class="btn b-ok grow" onclick="shopSetup()">إعداد راوتر المحل</button></div></div>`}
+function vWelcome(){if(!SETUPASK&&!wifiNow().ssid){SETUPASK=true;askLoc()}return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">أهلاً 👋</h3><div style="font-size:14px;color:var(--sub)">هذا التطبيق يدير <b>شبكة الضيوف</b> في راوتر المحل: الزبون يصوّر الـQR وياخذ نت فوراً، ويجيك إشعار تعطيه وقت أو ترفضه. ولا يطلع أحد إلا بضغطة منك.</div><div class="row"><button class="btn b-ok grow" onclick="shopSetup()">إعداد راوتر المحل</button></div></div>`}
 async function load(){$('rf').classList.add('spin');$('hs').textContent='جارٍ التحديث…';
  for(let i=0;i<4;i++){try{const j=await api({action:'shop_info'});if(j.ok){SHOPON=JSON.parse(j.message).configured;break}}catch(e){await new Promise(z=>setTimeout(z,1500))}}
  if(SHOPON)await shopLoad();$('rf').classList.remove('spin');render()}
@@ -244,14 +244,18 @@ function shopPC(){openSh(`<h2>🖥 برنامج الحاسبة</h2><div style="c
  <div class="fr"><input class="in" id="spc" dir="ltr" inputmode="numeric" placeholder="رمز الربط"><button class="btn b-ok" onclick="act({action:'shop_pc_pair',code:$('spc').value},null,{after:shopLoad})">ربط</button></div>
  ${SHP&&SHP.pc?`<div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_pc_push'})">📤 أرسل الـQR للحاسبة الآن</button></div>`:''}`)}
 function askLoc(){try{if(window.Android&&Android.askLocation)Android.askLocation();else toast('(معاينة) يُطلب إذن الموقع')}catch(e){}setTimeout(()=>{SHOPON?shopLoad():render()},2500)}
+let SETUPASK=false;
 function shopSetup(){const w=wifiNow();
- openSh(`<h2>🏪 إعداد راوتر المحل</h2><div style="color:var(--sub);font-size:13px">اتصل بواي فاي المحل الرئيسي أولاً. التطبيق يدير <b>شبكة الضيوف</b> فقط، ولا يلمس أجهزة شبكتك الرئيسية. ويشغّل «القائمة السوداء»: الزبون ياخذ نت فوراً، ولا ينقطع إلا إذا أطلعته.</div>
- <div class="plan">${w.ssid?'الواي فاي الآن: <b>'+esc(w.ssid)+'</b>':'<span style="color:var(--warn)">لم أعرف اسم الواي فاي.</span> <button class="mini ok" onclick="askLoc();setTimeout(shopSetup,2500)">اسمح بإذن الموقع</button>'}</div>
- <div class="fr"><input class="in" id="ssn" value="راوتر المحل" placeholder="الاسم"></div>
- <div class="fr"><input class="in" id="ssl" dir="ltr" value="${esc(w.gw||'')}" placeholder="عنوان الراوتر (مثل 192.168.0.1)"></div>
+ if(!w.ssid&&!SETUPASK){SETUPASK=true;askLoc();setTimeout(()=>{if(shOpen())shopSetup()},2500)}
+ const gw=w.gw||'';
+ openSh(`<h2>🏪 إعداد راوتر المحل</h2><div style="color:var(--sub);font-size:13px">اتصل بواي فاي المحل الرئيسي، والتطبيق ياخذ اسم الشبكة وعنوان الراوتر ونوعه وحده. التطبيق يدير <b>شبكة الضيوف</b> فقط، ولا يلمس أجهزة شبكتك الرئيسية.</div>
+ <div class="plan">${w.ssid?'📶 الواي فاي: <b>'+esc(w.ssid)+'</b>':'<span style="color:var(--warn)">لم أعرف اسم الواي فاي.</span> <button class="mini ok" onclick="askLoc();setTimeout(shopSetup,2500)">اسمح بإذن الموقع</button>'}
+  <br>🌐 الراوتر: <b class="mac">${esc(gw||'غير معروف')}</b> <button class="mini" onclick="$('ssl').parentNode.style.display='flex'">تغيير</button></div>
+ <div class="fr" style="display:${gw?'none':'flex'}"><input class="in" id="ssl" dir="ltr" value="${esc(gw)}" placeholder="عنوان الراوتر (مثل 192.168.0.1)"></div>
+ <div style="font-size:13px;margin-top:10px">الشي الوحيد اللي تكتبه، ومرة وحدة بس: <b>باسورد صفحة الراوتر</b> (ينحفظ على هاتفك فقط).</div>
  <div class="fr"><input class="in" id="ssp" type="password" placeholder="باسورد صفحة الراوتر"></div>
  <div class="row"><button class="btn b-ok grow" onclick="shopSetupGo()">حفظ وتشغيل</button></div>`)}
-async function shopSetupGo(){const b={action:'shop_setup',name:$('ssn').value,lan:$('ssl').value,password:$('ssp').value};
+async function shopSetupGo(){const b={action:'shop_setup',name:'راوتر المحل',lan:$('ssl').value,password:$('ssp').value};
  if(BUSY)return;BUSY=true;toast('جارٍ الإعداد…');try{let j=await api(b);if(j.warn&&await dlg(j.warn+'\n\nأحوّله للقائمة السوداء؟',{ok:'تحويل',danger:true}))j=await api(Object.assign(b,{force:true}));BUSY=false;
   if(j.warn)return;await dlg(j.ok?j.message:(j.error||'تعذّر'),{info:true,danger:!j.ok});if(j.ok){SHOPON=true;closeSh();try{window.Android&&Android.startShop&&Android.startShop()}catch(e){}SHP={loading:true};go('guests');shopLoad()}}catch(e){BUSY=false;toast('فشل: '+e)}}
 function pwSheet(){openSh(`<h2>🔑 باسورد صفحة الراوتر</h2><div style="color:var(--sub);font-size:13px">يُحفظ على هاتفك فقط.</div><div class="fr"><input class="in" id="rpw" type="password" placeholder="الباسورد"></div>

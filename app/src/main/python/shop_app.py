@@ -10,9 +10,8 @@ import json, os, re, socket, threading, time, traceback
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
-from tplinkrouterc6u import TplinkRouter
 
-VERSION = '1.0'
+VERSION = '1.1'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -103,6 +102,85 @@ def is_conn_err(e):
     return isinstance(e, (ConnectionError, TimeoutError, socket.timeout)) or any(w in t for w in _CONN_WORDS)
 
 
+# أنواع صفحات دخول TP-Link التي تدعم القائمة السوداء وشبكة الضيوف، بنفس ترتيب مكتبة tplinkrouterc6u.
+# الـAX53 الجديد يستعمل تشفير SG والقديم الطريقة العادية. نحفظ النوع اللي اشتغل حتى ما نعيد الفحص كل مرة.
+CLIENTS = ('TplinkRouterSG', 'TplinkRouterV1_11', 'TplinkRouterAX72', 'TplinkRouter')
+
+
+def _client_classes():
+    import tplinkrouterc6u as T
+    out = []
+    for n in CLIENTS:
+        cls = getattr(T, n, None)
+        if cls is None:
+            for mod in ('c6u', 'sg', 'ax72'):
+                try:
+                    m = __import__('tplinkrouterc6u.client.' + mod, fromlist=[n])
+                    cls = getattr(m, n, None)
+                except Exception:
+                    cls = None
+                if cls is not None:
+                    break
+        if cls is not None:
+            out.append((n, cls))
+    return out
+
+
+def _wrong_password(e):
+    t = str(e).lower()
+    return 'login failed' in t or '-5002' in t
+
+
+def _bad_password(rid, cfg):
+    # باسورد خاطئ: نحذفه ونوقف، حتى لا يُقفل الراوتر من كثرة المحاولات
+    FAIL[rid] = FAIL.get(rid, 0) + 1
+    cfg['passwords'].pop(rid, None)
+    save_cfg(cfg)
+    return NeedPassword('الباسورد غير صحيح')
+
+
+def _login(h, pwd, cfg, rid):
+    """يرجع (العميل، اسم النوع). أول مرة يفحص النوع المناسب، وبعدها يدخل مباشرة بالنوع المحفوظ."""
+    classes = _client_classes()
+    known = cfg.get('shop_client')
+    for name, cls in classes:
+        if name != known:
+            continue
+        c = cls(h, pwd, verify_ssl=False, timeout=15)
+        try:
+            c.authorize()
+            return c, name
+        except Exception as e:
+            if _wrong_password(e):
+                raise _bad_password(rid, cfg)
+            if is_conn_err(e):
+                raise
+            break                          # تغيّر شي بالراوتر (تحديث مثلاً): نفحص من جديد
+    tried = []
+    for name, cls in classes:
+        c = cls(h, pwd, verify_ssl=False, timeout=15)
+        try:
+            ok = c.supports()
+        except Exception as e:
+            if is_conn_err(e):
+                raise
+            ok = False
+        if not ok:
+            tried.append(name)
+            continue
+        try:
+            c.authorize()
+            return c, name
+        except Exception as e:
+            if _wrong_password(e):
+                raise _bad_password(rid, cfg)
+            if is_conn_err(e):
+                raise
+            tried.append('%s: %s' % (name, str(e)[:90]))
+    raise Unreachable('ما گدرت أدخل لصفحة راوتر المحل.\n'
+                      'تأكد من باسورد صفحة الراوتر، وإن العنوان هو الراوتر نفسه.\n\nالتفاصيل: ' + '، '.join(tried))
+
+
 def client_for(r, fresh=False):
     rid = r['id']
     if not fresh and rid in SESS:
@@ -114,23 +192,22 @@ def client_for(r, fresh=False):
     hosts = hosts_for(r)
     if not hosts:
         raise Unreachable()
-    last = None
-    for h in hosts:
-        try:
-            c = TplinkRouter(h, pwd, verify_ssl=False, timeout=15)
-            c.authorize()
-            SESS[rid] = (c, h)
-            FAIL[rid] = 0
-            return c
-        except Exception as e:
-            last = e
-            if 'login failed' in str(e) or '-5002' in str(e):
-                # باسورد خاطئ: نحذفه حتى لا يُقفل الراوتر من كثرة المحاولات
-                FAIL[rid] = FAIL.get(rid, 0) + 1
-                cfg['passwords'].pop(rid, None)
-                save_cfg(cfg)
-                raise NeedPassword('الباسورد غير صحيح')
-    raise Unreachable(str(last))
+    h = hosts[0]
+    try:
+        c, name = _login(h, pwd, cfg, rid)
+    except (NeedPassword, Unreachable):
+        raise
+    except Exception as e:
+        if is_conn_err(e):
+            raise Unreachable('ما گدرت أوصل لراوتر المحل على %s' % h)
+        raise
+    SESS[rid] = (c, h)
+    FAIL[rid] = 0
+    if cfg.get('shop_client') != name:
+        cfg = load_cfg()
+        cfg['shop_client'] = name
+        save_cfg(cfg)
+    return c
 
 
 def call(r, fn):
@@ -318,6 +395,14 @@ def shop_setup(body):
         ac = call(r, lambda c: c.get_access_control())
         nets = call(r, _guest_nets)
     lines = ['✔ حُفظ %s (%s) على شبكة «%s».' % (r['name'], lan, SHOP['ssid'])]
+    try:
+        with rlock('shop'):
+            fw = call(r, lambda c: c.get_firmware())
+        model = ('%s %s' % (getattr(fw, 'model', '') or '', getattr(fw, 'hardware_version', '') or '')).strip()
+        if model:
+            lines.append('✔ نوع الراوتر: %s' % model)
+    except Exception:
+        pass
     if ac.enable and ac.mode == 'whitelist' and not body.get('force'):
         raise Warn('الراوتر يعمل الآن بالقائمة البيضاء (لا نت إلا للمسجّلين).\n'
                    'وضع المحل يحتاج «القائمة السوداء»: الكل عنده نت إلا من تحجبه.\n'
@@ -654,7 +739,7 @@ def shop_action(a, body):
         return shop_pc_push()
     if a == 'shop_forget':
         cfg = load_cfg()
-        for k in ('shop', 'shop_sess', 'shop_pc'):
+        for k in ('shop', 'shop_sess', 'shop_pc', 'shop_client'):
             cfg.pop(k, None)
         cfg.get('passwords', {}).pop('shop', None)
         save_cfg(cfg)

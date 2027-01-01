@@ -54,7 +54,28 @@ public class ShopService extends Service {
             }
         } catch (Throwable ignored) {
         }
+        if (gw.isEmpty()) gw = gatewayFromRoutes(ctx);
         return new String[]{ssid, gw};
+    }
+
+    /** احتياط: عنوان الراوتر من جدول مسارات الواي فاي (بعض الهواتف ما تعطيه بالطريقة القديمة). */
+    static String gatewayFromRoutes(Context ctx) {
+        try {
+            android.net.ConnectivityManager cm = ctx.getSystemService(android.net.ConnectivityManager.class);
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc == null || !nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                android.net.LinkProperties lp = cm.getLinkProperties(n);
+                if (lp == null) continue;
+                for (android.net.RouteInfo ri : lp.getRoutes()) {
+                    if (ri.isDefaultRoute() && ri.getGateway() instanceof java.net.Inet4Address) {
+                        return ri.getGateway().getHostAddress();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     static void pushWifi(Context ctx) {
