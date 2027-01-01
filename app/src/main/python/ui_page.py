@@ -206,14 +206,14 @@ async function load(){$('rf').classList.add('spin');$('hs').textContent='جار�
  for(let i=0;i<4;i++){try{const j=await api({action:'shop_info'});if(j.ok){SHOPON=JSON.parse(j.message).configured;break}}catch(e){await new Promise(z=>setTimeout(z,1500))}}
  if(SHOPON)await shopLoad();$('rf').classList.remove('spin');render()}
 function wifiNow(){try{if(window.Android&&Android.wifiInfo)return JSON.parse(Android.wifiInfo())}catch(e){}return {ssid:'',gw:''}}
-async function shopLoad(){try{const j=await api({action:'shop_state'});SHP=j.ok?JSON.parse(j.message):{ok:false,err:j.error,need:j.need_password}}catch(e){SHP={ok:false,err:String(e)}}
+async function shopLoad(retry){try{const j=await api(retry===true?{action:'shop_state',retry:true}:{action:'shop_state'});SHP=j.ok?JSON.parse(j.message):{ok:false,err:j.error,need:j.need_password}}catch(e){SHP={ok:false,err:String(e)}}
  const d=new Date();$('hs').textContent=(SHP&&SHP.ok?'آخر تحديث ':'')+(SHP&&SHP.ok?String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'):(SHP&&SHP.away?'خارج واي فاي المحل':''));
  if(!shOpen())render();clearTimeout(SHPT);SHPT=setTimeout(shopLoad,15000)}
 function left(u){const s=Math.round(u-Date.now()/1000);if(s<=0)return null;const m=Math.ceil(s/60);return m>=60?Math.floor(m/60)+' س '+(m%60?m%60+' د':''):m+' دقيقة'}
 function stateMsg(P){let h=`<div class="sec">🏪 ${esc(P.name||'راوتر المحل')}</div>`;
  if(P.loading||!SHP)return h+'<div class="empty">جارٍ قراءة راوتر المحل…</div>';
  if(P.away)return h+`<div class="card" style="font-size:14px">هاتفك ليس على واي فاي المحل «${esc(P.ssid)}» الآن${P.cur_ssid?' (متصل بـ«'+esc(P.cur_ssid)+'»)':''}.<br>اتصل بواي فاي المحل، والشاشة تتحدث وحدها.${P.cur_ssid?'':'<br><small style="color:var(--warn)">إذا كنت متصلاً بها، اسمح للتطبيق بإذن «الموقع»، لأن أندرويد لا يعطي اسم الشبكة بدونه.</small> <button class="mini ok" onclick="askLoc()">السماح</button>'}</div>`;
- if(!P.ok)return h+`<div class="card" style="color:var(--bad)">${esc(P.err||'تعذّرت القراءة')}</div><div class="row">${P.need?'<button class="btn b-ok grow" onclick="pwSheet()">🔑 اكتب باسورد الراوتر</button>':''}<button class="btn b-ghost grow" onclick="shopLoad()">🔄 أعد المحاولة</button></div>`;
+ if(!P.ok)return h+`<div class="card" style="color:var(--bad);white-space:pre-line;font-size:14px">${esc(P.err||'تعذّرت القراءة')}</div><div class="row">${P.need?'<button class="btn b-ok grow" onclick="pwSheet()">🔑 اكتب باسورد الراوتر</button>':''}<button class="btn b-ghost grow" onclick="SHP={loading:true};render();shopLoad(true)">🔄 أعد المحاولة</button></div>`;
  return null}
 function vShop(){const P=SHP||{};const m=stateMsg(P);if(m)return m;let h=`<div class="sec">🏪 ${esc(P.name||'راوتر المحل')}</div>`;
  if(!P.guest_on)h+=`<div class="plan" style="background:var(--warnb)">⚠️ شبكة الضيوف مطفأة. شغّلها من صفحة الراوتر حتى يتصل الزبائن بها.</div>`;

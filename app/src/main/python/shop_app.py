@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.1'
+VERSION = '1.2'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -131,60 +131,71 @@ def _wrong_password(e):
     return 'login failed' in t or '-5002' in t
 
 
-def _bad_password(rid, cfg):
-    # باسورد خاطئ: نحذفه ونوقف، حتى لا يُقفل الراوتر من كثرة المحاولات
-    FAIL[rid] = FAIL.get(rid, 0) + 1
-    cfg['passwords'].pop(rid, None)
-    save_cfg(cfg)
-    return NeedPassword('الباسورد غير صحيح')
+# بعد أي فشل دخول نوقف المحاولات التلقائية (المراقبة كل 15 ثانية) حتى لا يُقفل الراوتر من كثرة المحاولات.
+# ترجع المحاولة لما يضغط «أعد المحاولة» أو يكتب الباسورد من جديد.
+LOGIN_FAIL = {}      # rid -> (وقت، رسالة، هل الباسورد خطأ)
+LOGIN_PAUSE = 30 * 60
+
+
+def login_retry(rid='shop'):
+    LOGIN_FAIL.pop(rid, None)
+    SESS.pop(rid, None)
+
+
+def _probe(h):
+    """فحص بلا باسورد: هل الصفحة صفحة TP-Link، وحجم مفتاحها (يدل على نوع التشفير)."""
+    import requests
+    out = []
+    for form in ('keys', 'auth'):
+        try:
+            r = requests.post('%s/cgi-bin/luci/;stok=/login?form=%s' % (h, form), params={'operation': 'read'},
+                              timeout=8, verify=False)
+            try:
+                d = r.json().get('data') or {}
+                k = d.get('password') if form == 'keys' else d.get('key')
+                out.append('%s=%d/%s' % (form, r.status_code, len(k[0]) if k else '-'))
+            except Exception:
+                out.append('%s=%d/ليس JSON' % (form, r.status_code))
+        except Exception as e:
+            out.append('%s=خطأ %s' % (form, type(e).__name__))
+    return '، '.join(out)
 
 
 def _login(h, pwd, cfg, rid):
-    """يرجع (العميل، اسم النوع). أول مرة يفحص النوع المناسب، وبعدها يدخل مباشرة بالنوع المحفوظ."""
+    """يرجع (العميل، اسم النوع). يجرّب النوع المحفوظ أولاً، ثم البقية. كل نوع يُجرَّب بدخول حقيقي مرة وحدة،
+    ويوقف عند أول رد «باسورد خطأ» حتى لا تكثر المحاولات."""
     classes = _client_classes()
     known = cfg.get('shop_client')
-    for name, cls in classes:
-        if name != known:
-            continue
-        c = cls(h, pwd, verify_ssl=False, timeout=15)
-        try:
-            c.authorize()
-            return c, name
-        except Exception as e:
-            if _wrong_password(e):
-                raise _bad_password(rid, cfg)
-            if is_conn_err(e):
-                raise
-            break                          # تغيّر شي بالراوتر (تحديث مثلاً): نفحص من جديد
+    classes.sort(key=lambda x: x[0] != known)
     tried = []
     for name, cls in classes:
         c = cls(h, pwd, verify_ssl=False, timeout=15)
-        try:
-            ok = c.supports()
-        except Exception as e:
-            if is_conn_err(e):
-                raise
-            ok = False
-        if not ok:
-            tried.append(name)
-            continue
+        if hasattr(c, '_retry_login_on_403'):
+            c._retry_login_on_403 = False          # محاولة وحدة لكل نوع
         try:
             c.authorize()
             return c, name
         except Exception as e:
-            if _wrong_password(e):
-                raise _bad_password(rid, cfg)
             if is_conn_err(e):
                 raise
-            tried.append('%s: %s' % (name, str(e)[:90]))
+            msg = str(e).replace('TplinkRouter - ', '').replace('Cannot authorize! ', '')[:140]
+            if _wrong_password(e):
+                raise NeedPassword('الراوتر رفض الباسورد (%s).\n%s' % (name, msg))
+            tried.append('• %s: %s' % (name, msg))
     raise Unreachable('ما گدرت أدخل لصفحة راوتر المحل.\n'
-                      'تأكد من باسورد صفحة الراوتر، وإن العنوان هو الراوتر نفسه.\n\nالتفاصيل: ' + '، '.join(tried))
+                      '• تأكد من باسورد صفحة الراوتر المحلي (مو باسورد الواي فاي).\n'
+                      '• إذا تدخل لصفحة الراوتر بإيميل TP-Link ID، التطبيق يحتاج الباسورد المحلي.\n'
+                      '• سكّر صفحة الراوتر أو تطبيق Tether إذا فاتحهم.\n\n'
+                      'فحص الصفحة: %s\n%s' % (_probe(h), '\n'.join(tried)))
 
 
 def client_for(r, fresh=False):
     rid = r['id']
     if not fresh and rid in SESS:
         return SESS[rid][0]
+    f = LOGIN_FAIL.get(rid)
+    if f and time.time() - f[0] < LOGIN_PAUSE:
+        raise (NeedPassword if f[2] else Unreachable)(f[1] + '\n\n(وقفت المحاولات التلقائية حتى لا يُقفل الراوتر. اضغط «أعد المحاولة».)')
     cfg = load_cfg()
     pwd = cfg.get('passwords', {}).get(rid)
     if not pwd:
@@ -195,7 +206,13 @@ def client_for(r, fresh=False):
     h = hosts[0]
     try:
         c, name = _login(h, pwd, cfg, rid)
-    except (NeedPassword, Unreachable):
+    except NeedPassword as e:
+        LOGIN_FAIL[rid] = (time.time(), str(e), True)
+        FAIL[rid] = FAIL.get(rid, 0) + 1
+        raise
+    except Unreachable as e:
+        if str(e).startswith('ما گدرت أدخل'):
+            LOGIN_FAIL[rid] = (time.time(), str(e), False)
         raise
     except Exception as e:
         if is_conn_err(e):
@@ -203,6 +220,7 @@ def client_for(r, fresh=False):
         raise
     SESS[rid] = (c, h)
     FAIL[rid] = 0
+    LOGIN_FAIL.pop(rid, None)
     if cfg.get('shop_client') != name:
         cfg = load_cfg()
         cfg['shop_client'] = name
@@ -389,7 +407,7 @@ def shop_setup(body):
     cfg['shop'] = {'lan': lan, 'ssid': SHOP['ssid'], 'name': str(body.get('name') or 'راوتر المحل').strip()[:40]}
     cfg.setdefault('passwords', {})['shop'] = pwd
     save_cfg(cfg)
-    SESS.pop('shop', None)
+    login_retry()
     r = shop_router()
     with rlock('shop'):
         ac = call(r, lambda c: c.get_access_control())
@@ -701,11 +719,13 @@ def shop_action(a, body):
         cfg = load_cfg()
         cfg.setdefault('passwords', {})['shop'] = pwd
         save_cfg(cfg)
-        SESS.pop('shop', None)
+        login_retry()
         return 'حُفظ الباسورد'
     if a == 'shop_info':
         return json.dumps({'configured': shop_configured(), 'ssid': SHOP['ssid']}, ensure_ascii=False)
     if a == 'shop_state':
+        if body.get('retry'):
+            login_retry()
         return json.dumps(shop_state(), ensure_ascii=False)
     if a == 'shop_time':
         return shop_time(body['mac'], body.get('minutes') or 60, bool(body.get('extend')))
