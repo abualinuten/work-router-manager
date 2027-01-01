@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- مظلة المحل -->
+    <path android:fillColor="#FFC107" android:pathData="M32,34h44l4,12H28z" />
+    <!-- واجهة المحل -->
+    <path android:fillColor="#FFFFFF" android:pathData="M32,48h44v28H32z" />
+    <!-- الباب -->
+    <path android:fillColor="#1E7A4A" android:pathData="M48,60h12v16H48z" />
+    <!-- إشارة الواي فاي -->
+    <path android:fillColor="#1E7A4A" android:pathData="M38,56h4v4h-4zM66,52h4v8h-4z" />
+</vector>

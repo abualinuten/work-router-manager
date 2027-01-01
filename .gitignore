@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.whl
+*.keystore
+*.jks
+local.properties
+.gradle/
+build/
