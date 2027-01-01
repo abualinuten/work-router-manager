@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.2'
+VERSION = '1.3'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -131,15 +131,30 @@ def _wrong_password(e):
     return 'login failed' in t or '-5002' in t
 
 
+def _locked(e):
+    t = str(e).lower()
+    return 'exceeded' in t or 'attemptsallowed=0' in t or 'max attempts' in t
+
+
 # بعد أي فشل دخول نوقف المحاولات التلقائية (المراقبة كل 15 ثانية) حتى لا يُقفل الراوتر من كثرة المحاولات.
 # ترجع المحاولة لما يضغط «أعد المحاولة» أو يكتب الباسورد من جديد.
 LOGIN_FAIL = {}      # rid -> (وقت، رسالة، هل الباسورد خطأ)
-LOGIN_PAUSE = 30 * 60
+
+
+def _save_block(v):
+    c = load_cfg()
+    if v:
+        c['login_block'] = list(v)
+    else:
+        c.pop('login_block', None)
+    save_cfg(c)
 
 
 def login_retry(rid='shop'):
     LOGIN_FAIL.pop(rid, None)
     SESS.pop(rid, None)
+    if load_cfg().get('login_block'):
+        _save_block(None)
 
 
 def _probe(h):
@@ -166,7 +181,8 @@ def _login(h, pwd, cfg, rid):
     ويوقف عند أول رد «باسورد خطأ» حتى لا تكثر المحاولات."""
     classes = _client_classes()
     known = cfg.get('shop_client')
-    classes.sort(key=lambda x: x[0] != known)
+    # إذا عرفنا نوع الراوتر، نجرّب نوعه بس: كل محاولة بنوع غلط تنحسب على الراوتر محاولة فاشلة
+    classes = [x for x in classes if x[0] == known] or classes
     tried = []
     for name, cls in classes:
         c = cls(h, pwd, verify_ssl=False, timeout=15)
@@ -180,7 +196,16 @@ def _login(h, pwd, cfg, rid):
                 raise
             msg = str(e).replace('TplinkRouter - ', '').replace('Cannot authorize! ', '')[:140]
             if _wrong_password(e):
-                raise NeedPassword('الراوتر رفض الباسورد (%s).\n%s' % (name, msg))
+                # الراوتر فهم طريقة الدخول هذي (رد عليها برسالته): نثبّتها ولا نجرّب غيرها بعد
+                if cfg.get('shop_client') != name:
+                    c2 = load_cfg()
+                    c2['shop_client'] = name
+                    save_cfg(c2)
+                if _locked(e):
+                    raise NeedPassword('الراوتر قفل الدخول مؤقتاً لأن صارت محاولات دخول فاشلة كثيرة.\n'
+                                       'حتى ينفتح: طفّي الراوتر من الكهرباء 10 ثواني وشغّله، أو انتظر ساعة تقريباً.\n'
+                                       'بعدها اضغط «أعد المحاولة» مرة وحدة بس.\n\n(%s)' % msg)
+                raise NeedPassword('الراوتر رفض الباسورد.\nاكتب باسورد صفحة الراوتر من جديد (مو باسورد الواي فاي).\n\n(%s)' % msg)
             tried.append('• %s: %s' % (name, msg))
     raise Unreachable('ما گدرت أدخل لصفحة راوتر المحل.\n'
                       '• تأكد من باسورد صفحة الراوتر المحلي (مو باسورد الواي فاي).\n'
@@ -193,9 +218,9 @@ def client_for(r, fresh=False):
     rid = r['id']
     if not fresh and rid in SESS:
         return SESS[rid][0]
-    f = LOGIN_FAIL.get(rid)
-    if f and time.time() - f[0] < LOGIN_PAUSE:
-        raise (NeedPassword if f[2] else Unreachable)(f[1] + '\n\n(وقفت المحاولات التلقائية حتى لا يُقفل الراوتر. اضغط «أعد المحاولة».)')
+    f = LOGIN_FAIL.get(rid) or (tuple(load_cfg().get('login_block') or ()) or None)
+    if f:
+        raise (NeedPassword if f[2] else Unreachable)(f[1] + '\n\n(التطبيق ما يحاول وحده حتى ما يزيد القفل. اضغط «أعد المحاولة» لما تكون جاهز.)')
     cfg = load_cfg()
     pwd = cfg.get('passwords', {}).get(rid)
     if not pwd:
@@ -208,11 +233,13 @@ def client_for(r, fresh=False):
         c, name = _login(h, pwd, cfg, rid)
     except NeedPassword as e:
         LOGIN_FAIL[rid] = (time.time(), str(e), True)
+        _save_block(LOGIN_FAIL[rid])
         FAIL[rid] = FAIL.get(rid, 0) + 1
         raise
     except Unreachable as e:
         if str(e).startswith('ما گدرت أدخل'):
             LOGIN_FAIL[rid] = (time.time(), str(e), False)
+            _save_block(LOGIN_FAIL[rid])
         raise
     except Exception as e:
         if is_conn_err(e):
@@ -221,6 +248,8 @@ def client_for(r, fresh=False):
     SESS[rid] = (c, h)
     FAIL[rid] = 0
     LOGIN_FAIL.pop(rid, None)
+    if load_cfg().get('login_block'):
+        _save_block(None)
     if cfg.get('shop_client') != name:
         cfg = load_cfg()
         cfg['shop_client'] = name
@@ -759,7 +788,7 @@ def shop_action(a, body):
         return shop_pc_push()
     if a == 'shop_forget':
         cfg = load_cfg()
-        for k in ('shop', 'shop_sess', 'shop_pc', 'shop_client'):
+        for k in ('shop', 'shop_sess', 'shop_pc', 'shop_client', 'login_block'):
             cfg.pop(k, None)
         cfg.get('passwords', {}).pop('shop', None)
         save_cfg(cfg)
