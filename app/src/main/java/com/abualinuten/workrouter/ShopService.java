@@ -31,7 +31,11 @@ public class ShopService extends Service {
     private Handler h;
     private boolean running;
 
+    /** بطريقة «زبون جديد / إنهاء» ما نحتاج مراقبة بالخلفية، فالخدمة ما تشتغل (الكود باقي لو رجعنا لها). */
+    static final boolean ENABLED = false;
+
     static void start(Context ctx) {
+        if (!ENABLED) return;
         try {
             Intent i = new Intent(ctx, ShopService.class);
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);

@@ -201,7 +201,7 @@ async function act(body,ask,o){o=o||{};if(BUSY){toast('انتظر، أمر سا�
   if(o.after)o.after()}catch(e){BUSY=false;toast('فشل: '+e)}}
 function go(t){TAB=t;render();scrollTo(0,0)}
 function render(){$('view').innerHTML=!SHOPON?vWelcome():vShop()}
-function vWelcome(){if(!SETUPASK&&!wifiNow().ssid){SETUPASK=true;askLoc()}return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">أهلاً 👋</h3><div style="font-size:14px;color:var(--sub)">هذا التطبيق يدير <b>شبكة الضيوف</b> في راوتر المحل: الزبون يصوّر الـQR وياخذ نت فوراً، ويجيك إشعار تعطيه وقت أو ترفضه. ولا يطلع أحد إلا بضغطة منك.</div><div class="row"><button class="btn b-ok grow" onclick="shopSetup()">إعداد راوتر المحل</button></div></div>`}
+function vWelcome(){if(!SETUPASK&&!wifiNow().ssid){SETUPASK=true;askLoc()}return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">أهلاً 👋</h3><div style="font-size:14px;color:var(--sub)">هذا التطبيق يدير <b>شبكة الضيوف</b> في راوتر المحل بضغطة وحدة: «زبون جديد» يطلع QR جديد يصوّره الزبون ويتصل، و«إنهاء» يقطع الزبائن. القائمة البيضاء وأجهزتك ما تنلمس.</div><div class="row"><button class="btn b-ok grow" onclick="shopSetup()">إعداد راوتر المحل</button></div></div>`}
 async function load(){$('rf').classList.add('spin');$('hs').textContent='جارٍ التحديث…';
  for(let i=0;i<4;i++){try{const j=await api({action:'shop_info'});if(j.ok){const m=JSON.parse(j.message);SHOPON=m.configured;LAN=m.lan||'';break}}catch(e){await new Promise(z=>setTimeout(z,1500))}}
  if(SHOPON)await shopLoad();$('rf').classList.remove('spin');render()}
@@ -217,30 +217,25 @@ function stateMsg(P){let h=`<div class="sec">🏪 ${esc(P.name||'راوتر ال
  return null}
 function vShop(){const P=SHP||{};const m=stateMsg(P);if(m)return m;let h=`<div class="sec">🏪 ${esc(P.name||'راوتر المحل')}</div>`;
  if(!P.guest_on)h+=`<div class="plan" style="background:var(--warnb)">⚠️ شبكة الضيوف مطفأة. شغّلها من صفحة الراوتر حتى يتصل الزبائن بها.</div>`;
- h+=`<div class="acts"><button class="btn b-ok" onclick="shopQR()">📱 QR الضيوف</button><button class="btn b-ghost" onclick="shopPC()">🖥 الحاسبة${P.pc?' ✔':''}</button><button class="btn b-ghost" onclick="shopPwd()">🔑 تبديل الباسورد</button><button class="btn b-bad" onclick="shopEndAll()">⛔ إطلاع الكل</button></div>`;
- const G=P.guests||[];h+=`<div class="sec">الزبائن المتصلون (${G.length})</div>`;
- if(!G.length)h+='<div class="allok">لا يوجد زبون متصل بشبكة الضيوف</div>';
- else h+='<div class="card" style="padding:4px 12px">'+G.map(g=>{const l=g.until?left(g.until):null,st=(P.mode==='white'&&!g.allowed)?'<span class="chip c-warn">ما عنده نت، ينتظرك</span>':!g.until?'<span class="chip c-new">بلا وقت بعد</span>':(l?'<span class="chip c-ok">باقي '+l+'</span>':'<span class="chip c-bad">خلص وقته</span>');
-  const dv=g.vendor?(VK[g.vendor.kind]||'')+' '+vTxt(g.vendor):(g.host||'جهاز');
-  const B=g.until?`<button class="mini" onclick="shopT('${g.mac}',30,1)">+نص ساعة</button><button class="mini" onclick="shopT('${g.mac}',60,1)">+ساعة</button>`:[30,60,120].map(m=>`<button class="mini ok" onclick="shopT('${g.mac}',${m})">${({30:'نص ساعة',60:'ساعة',120:'ساعتين'})[m]}</button>`).join('');
-  return `<div class="gl"><div class="t"><b onclick="shopName('${g.mac}',${J(g.label)})" style="cursor:pointer">${esc(g.label)} ✏️</b>${g.back?'<span class="chip">رجع</span>':''}${st}</div>
-   <div class="d">${esc(dv)} · دخل ${hm(g.since)}</div><div class="b">${B}<button class="mini bad" onclick="shopRm('${g.mac}',${J(g.label)})">إطلاع</button></div></div>`}).join('')+'</div>';
- if(P.mode==='white'&&P.wl_added)h+=`<div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_wl_clean'},'أشيل من القائمة البيضاء الزبائن اللي ضفتهم وهم مو متصلين الآن؟\nأجهزتك المسجّلة ما تنلمس.',{ok:'تنظيف',after:shopLoad})">🧹 تنظيف الزبائن القدامى (${P.wl_added})</button></div>`;
- const BL=P.blocked||[];if(BL.length)h+=`<div class="sec">المحجوبون (${BL.length})</div><div class="card" style="padding:4px 12px">`+BL.map(b=>`<div class="srow"><span style="flex:1">${esc(b.label)} <small class="mac">${esc(b.mac)}</small></span><button class="mini" onclick="shopUnb('${b.mac}',${J(b.label)})">رفع الحجب</button></div>`).join('')+'</div>';
- h+=`<div style="color:var(--sub);font-size:12px;margin:10px 4px">الشاشة تتحدث كل 15 ثانية. ${P.mode==='white'?'الراوتر على القائمة البيضاء: الزبون ياخذ نت لما تعطيه وقت. ':''}شبكة المحل الرئيسية لا تُلمس.</div>`;return h}
-function shopT(mac,m,ext){act({action:'shop_time',mac,minutes:m,extend:!!ext},null,{after:shopLoad})}
-function shopRm(mac,l){act({action:'shop_remove',mac},'إطلاع «'+l+'» وحجبه نهائياً؟\nينقطع عنه النت، ولا يتصل مرة ثانية إلا إذا رفعت حجبه.',{ok:'إطلاع',danger:true,after:shopLoad})}
-function shopUnb(mac,l){act({action:'shop_unblock',mac},'رفع الحجب عن «'+l+'»؟ يقدر يتصل من جديد ويطلع لك إشعار.',{ok:'رفع الحجب',after:shopLoad})}
-function shopEndAll(){const n=(SHP&&SHP.guests||[]).length;if(!n){toast('لا يوجد زبائن متصلون');return}act({action:'shop_end_all'},'إطلاع كل الزبائن ('+n+') وحجبهم نهائياً؟',{ok:'إطلاع الكل',danger:true,after:shopLoad})}
-function shopName(mac,l){const n=prompt('اسم الزبون',l);if(n&&n.trim()&&n.trim()!==l)act({action:'shop_label',mac,label:n.trim()},null,{after:shopLoad})}
+ const G=P.guests||[];
+ h+=`<div class="row"><button class="btn b-ok grow" style="min-height:64px;font-size:19px" onclick="shopNew()">🆕 زبون جديد</button></div>
+ <div class="row"><button class="btn b-bad grow" style="min-height:56px;font-size:17px" onclick="shopEnd()">⛔ إنهاء (قطع الزبائن)</button></div>
+ <div class="acts"><button class="btn b-ghost" onclick="shopQR()">📱 الـQR الحالي</button><button class="btn b-ghost" onclick="shopPC()">🖥 الحاسبة${P.pc?' ✔':''}</button></div>`;
+ h+=`<div class="sec">متصلين بشبكة الضيوف الآن (${G.length})</div>`;
+ if(!G.length)h+=`<div class="allok">${P.ended?'انتهى، ماكو زبون متصل':'ماكو زبون متصل بشبكة الضيوف'}</div>`;
+ else h+='<div class="card" style="padding:4px 12px">'+G.map(g=>{const dv=g.vendor?(VK[g.vendor.kind]||'')+' '+vTxt(g.vendor):'جهاز';
+  return `<div class="gl"><div class="t"><b>${esc(g.host||dv)}</b></div><div class="d">${esc(g.host?dv:'')}</div></div>`}).join('')+'</div>';
+ h+=`<div style="color:var(--sub);font-size:12px;margin:10px 4px">«زبون جديد» يبدّل باسورد الضيوف ويطلع QR جديد، واللي قبله ينقطع. «إنهاء» يقطع الكل. القائمة البيضاء وأجهزتك وشبكة المحل الرئيسية ما تنلمس.</div>`;return h}
+async function shopNew(){const n=(SHP&&SHP.guests||[]).length;
+ if(n&&!await dlg('زبون جديد؟\nالـ'+n+' المتصلين على شبكة الضيوف الآن راح ينقطعون.',{ok:'زبون جديد'}))return;
+ if(BUSY)return;BUSY=true;toast('جارٍ تجهيز QR جديد…');try{const j=await api({action:'shop_new'});BUSY=false;
+  if(!j.ok){if(j.need_password){pwSheet();return}await dlg(j.error||'تعذّر',{info:true,danger:true});return}
+  const q=JSON.parse(j.message);showQR(q,'🆕 زبون جديد');shopLoad()}catch(e){BUSY=false;toast('فشل: '+e)}}
+function shopEnd(){const n=(SHP&&SHP.guests||[]).length;
+ act({action:'shop_end'},n?'إنهاء؟\nالـ'+n+' المتصلين على شبكة الضيوف ينقطعون، وما يرجعون إلا بـ«زبون جديد».':null,{ok:'إنهاء',danger:true,after:shopLoad})}
+function showQR(q,t){openSh(`<h2>${t||'📱 QR شبكة الضيوف'}</h2><div class="plan" style="text-align:center"><b style="font-size:17px">${esc(q.ssid)}</b> <small>(${esc((q.bands||[]).join(' و '))})</small>${wifiQrSvg(q.qr)}<small>يصوّره الزبون بالكاميرا ويتصل بدون كتابة باسورد</small></div>`)}
 async function shopQR(){if(!SHOPON){shopSetup();return}openSh('<h2>📱 QR شبكة الضيوف</h2><div class="empty">جارٍ القراءة…</div>');try{const j=await api({action:'shop_guest'});if(!j.ok){openSh('<h2>QR الضيوف</h2><div class="empty">'+esc(j.error)+'</div>');return}const q=JSON.parse(j.message);
- openSh(`<h2>📱 QR شبكة الضيوف</h2><div class="plan" style="text-align:center"><b style="font-size:17px">${esc(q.ssid)}</b> <small>(${esc(q.bands.join(' و '))})</small>${wifiQrSvg(q.qr)}<small>يصوّره الزبون بالكاميرا ويتصل بدون كتابة باسورد</small></div>`)}catch(e){toast('فشل: '+e)}}
-async function shopPwd(){const n=(SHP&&SHP.guests||[]).length;
- openSh(`<h2>🔑 تبديل باسورد الضيوف</h2><div class="plan" style="background:var(--warnb)">كل الزبائن المتصلين الآن (${n}) سينقطعون، ولا يرجعون إلا بالـQR الجديد.</div><div class="fr"><input class="in" id="sgp" dir="ltr" placeholder="الباسورد الجديد (8 أحرف على الأقل)"><button class="btn b-ghost" onclick="$('sgp').value=genPwd()">🎲</button></div>
- <div class="row"><button class="btn b-bad grow" onclick="shopPwdGo()">تبديل الباسورد</button></div>`)}
-function genPwd(){const a='abcdefghjkmnpqrstuvwxyz23456789';let s='';const r=new Uint32Array(10);crypto.getRandomValues(r);r.forEach(x=>s+=a[x%a.length]);return s}
-function shopPwdGo(){const p=($('sgp').value||'').trim();if(p.length<8){toast('8 أحرف على الأقل');return}const n=(SHP&&SHP.guests||[]).length;
- act({action:'shop_guest_password',password:p,confirmed:true},'تبديل باسورد شبكة الضيوف إلى «'+p+'»؟\n'+(n?'سينقطع '+n+' زبون متصل الآن.':'لا يوجد زبون متصل الآن.'),{ok:'تبديل',danger:true,after:()=>{closeSh();shopLoad()}})}
+ showQR(q)}catch(e){toast('فشل: '+e)}}
 function shopPC(){openSh(`<h2>🖥 برنامج الحاسبة</h2><div style="color:var(--sub);font-size:13px">شغّل «شاشة QR المحل» على الحاسبة، واكتب هنا رمز الربط الظاهر عليها (مثل 50-48213). بعدها كل ما تبدّل باسورد الضيوف يوصل الـQR الجديد للحاسبة وحده.</div>
  <div class="fr"><input class="in" id="spc" dir="ltr" inputmode="numeric" placeholder="رمز الربط"><button class="btn b-ok" onclick="act({action:'shop_pc_pair',code:$('spc').value},null,{after:shopLoad})">ربط</button></div>
  ${SHP&&SHP.pc?`<div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_pc_push'})">📤 أرسل الـQR للحاسبة الآن</button></div>`:''}`)}
@@ -279,7 +274,7 @@ function forget(){act({action:'shop_forget'},'إزالة راوتر المحل �
 function shOpen(){return $('sh').classList.contains('open')}
 function onBack(){if(DLG){DLG(false);return true}if(shOpen()){closeSh();return true}return false}
 function onAppResume(){applyLook();if(SHOPON)shopLoad()}
-setInterval(()=>{if(!shOpen()&&SHOPON&&TAB==='guests')render()},30000);
+
 (function(){let y0=null,pulling=false;const ind=document.createElement('div');ind.id='ptr';document.body.appendChild(ind);
  addEventListener('touchstart',e=>{y0=(scrollY<=0&&!shOpen())?e.touches[0].clientY:null},{passive:true});
  addEventListener('touchmove',e=>{if(y0==null)return;const d=e.touches[0].clientY-y0;pulling=d>70;ind.style.transform='translate(-50%,'+Math.max(-40,Math.min(d/2-40,30))+'px)';ind.textContent=pulling?'⟳ اترك للتحديث':'⟳ اسحب للتحديث';ind.style.opacity=Math.max(0,Math.min(d/70,1))},{passive:true});
