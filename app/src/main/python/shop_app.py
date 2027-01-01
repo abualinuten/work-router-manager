@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.6'
+VERSION = '1.7'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -76,7 +76,13 @@ def port_open(ip, port, t=1.5):
 
 def hosts_for(r):
     # راوتر المحل: فقط ونحن على واي فاي المحل نفسه (بالاسم)، حتى لا يُجرَّب الباسورد على راوتر آخر
-    return ['http://' + r['lan']] if shop_here() and port_open(r['lan'], 80) else []
+    if not shop_here():
+        return []
+    if port_open(r['lan'], 80):
+        return ['http://' + r['lan']]
+    raise Unreachable('هاتفك على واي فاي المحل، بس ما يوصل لصفحة الراوتر %s.\n'
+                      '• إذا الهاتف متصل بشبكة الضيوف، حوّله للشبكة الرئيسية.\n'
+                      '• جرّب تطفي نقطة الاتصال (الهوت سبوت) بالهاتف.\n\n%s' % (r['lan'], net_report(r['lan'])))
 
 
 class NeedPassword(Exception):
@@ -363,13 +369,13 @@ def check_wifi_password(p):
         raise ValueError('لا تبدأ الباسورد أو تنهيه بمسافة')
 
 
-SHOP = {'ssid': '', 'gw': ''}           # يملؤها التطبيق (جافا): اسم الواي فاي المتصل به الهاتف وعنوان البوابة
+SHOP = {'ssid': '', 'gw': '', 'net': ''}           # يملؤها التطبيق (جافا): اسم الواي فاي المتصل به الهاتف وعنوان البوابة
 SHOP_LOCK = threading.RLock()
 SHOP_PC_PORT = 8799
 SHOP_TIMES = (30, 60, 120)
 
 
-def set_wifi_info(ssid, gw=''):
+def set_wifi_info(ssid, gw='', net=''):
     """يُستدعى من التطبيق كلما تغيّر الواي فاي. بدون إذن الموقع يأتي الاسم فارغاً."""
     s = str(ssid or '').strip()
     if s.startswith('"') and s.endswith('"'):
@@ -377,6 +383,23 @@ def set_wifi_info(ssid, gw=''):
     if s in ('<unknown ssid>', '0x'):
         s = ''
     SHOP['ssid'], SHOP['gw'] = s, str(gw or '').strip()
+    if net:
+        SHOP['net'] = str(net)[:600]
+
+
+def shop_target():
+    """عنوان راوتر المحل (للتطبيق حتى يختار شبكة الواي فاي اللي توصله)."""
+    return shop_cfg().get('lan') or SHOP['gw'] or ''
+
+
+def net_report(lan=''):
+    """سطور فحص الشبكة للمستخدم حتى نعرف ليش الراوتر ما يوصل."""
+    lines = ['الواي فاي: %s' % (SHOP['ssid'] or 'غير معروف'), 'البوابة: %s' % (SHOP['gw'] or '-')]
+    if lan:
+        lines.append('عنوان الراوتر المحفوظ: %s' % lan)
+    if SHOP['net']:
+        lines.append('شبكات الهاتف:\n' + SHOP['net'])
+    return '\n'.join(lines)
 
 
 def shop_cfg():
@@ -908,7 +931,15 @@ class PX(BaseHTTPRequestHandler):
             data = r.read()
             c.close()
         except Exception as e:
-            self.send_error(502, str(e)[:80])
+            msg = ('<h3>ما وصلت لصفحة الراوتر %s</h3><p>%s</p><pre style="white-space:pre-wrap">%s</pre>'
+                   % (tgt, str(e)[:80], net_report(tgt).replace('<', '')))
+            b = msg.encode('utf-8')
+            self.send_response(502)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(b)))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.wfile.write(b)
             return
         ct = (r.getheader('Content-Type') or '').lower()
         if any(t in ct for t in ('text/', 'javascript', 'json')):

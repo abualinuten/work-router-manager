@@ -279,5 +279,9 @@ function shOpen(){return $('sh').classList.contains('open')}
 function onBack(){if(DLG){DLG(false);return true}if(shOpen()){closeSh();return true}return false}
 function onAppResume(){applyLook();if(SHOPON)shopLoad()}
 setInterval(()=>{if(!shOpen()&&SHOPON&&TAB==='guests')render()},30000);
+(function(){let y0=null,pulling=false;const ind=document.createElement('div');ind.id='ptr';document.body.appendChild(ind);
+ addEventListener('touchstart',e=>{y0=(scrollY<=0&&!shOpen())?e.touches[0].clientY:null},{passive:true});
+ addEventListener('touchmove',e=>{if(y0==null)return;const d=e.touches[0].clientY-y0;pulling=d>70;ind.style.transform='translate(-50%,'+Math.max(-40,Math.min(d/2-40,30))+'px)';ind.textContent=pulling?'⟳ اترك للتحديث':'⟳ اسحب للتحديث';ind.style.opacity=Math.max(0,Math.min(d/70,1))},{passive:true});
+ addEventListener('touchend',()=>{if(y0!=null&&pulling)load();y0=null;pulling=false;ind.style.transform='translate(-50%,-40px)';ind.style.opacity=0})})();
 applyLook();load();
 </script></body></html>'''

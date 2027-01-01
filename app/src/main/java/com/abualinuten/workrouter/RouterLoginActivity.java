@@ -73,7 +73,15 @@ public class RouterLoginActivity extends Activity {
         t.setTextSize(14);
         t.setText("سجّل دخول بصفحة الراوتر بباسوردها. أول ما ينجح الدخول، التطبيق ياخذ الباسورد ويرجع وحده.");
         bar.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        Button close = new Button(this);
+        Button reload = new Button(this);
+        reload.setText("تحديث");
+        reload.setOnClickListener(v -> {
+            fail.setVisibility(android.view.View.GONE);
+            tryIdx = 0;
+            open(tries.get(0));
+        });
+        bar.addView(reload);
+                Button close = new Button(this);
         close.setText("إلغاء");
         close.setOnClickListener(v -> finish());
         bar.addView(close);

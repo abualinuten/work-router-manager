@@ -81,7 +81,14 @@ public class ShopService extends Service {
     static void pushWifi(Context ctx) {
         try {
             String[] w = wifi(ctx);
-            Py.module(ctx).callAttr("set_wifi_info", w[0], w[1]);
+            com.chaquo.python.PyObject m = Py.module(ctx);
+            try {
+                String t = m.callAttr("shop_target").toString();
+                if (!t.isEmpty()) Py.target = t;
+            } catch (Throwable ignored) {
+            }
+            Py.bindToWifi(ctx);
+            m.callAttr("set_wifi_info", w[0], w[1], Py.netSummary(ctx));
         } catch (Throwable ignored) {
         }
     }

@@ -114,7 +114,8 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 String px = "";
                 try {
-                    Py.bindToWifi(MainActivity.this);
+                    if (!g.isEmpty()) Py.target = g;
+                    ShopService.pushWifi(MainActivity.this);
                     px = Py.module(MainActivity.this).callAttr("router_proxy", g).toString();
                 } catch (Throwable ignored) {
                 }
