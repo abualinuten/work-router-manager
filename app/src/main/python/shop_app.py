@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '1.4'
+VERSION = '1.5'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -751,7 +751,8 @@ def shop_action(a, body):
         login_retry()
         return 'حُفظ الباسورد'
     if a == 'shop_info':
-        return json.dumps({'configured': shop_configured(), 'ssid': SHOP['ssid']}, ensure_ascii=False)
+        return json.dumps({'configured': shop_configured(), 'ssid': SHOP['ssid'],
+                           'lan': shop_cfg().get('lan', '')}, ensure_ascii=False)
     if a == 'shop_state':
         if body.get('retry'):
             login_retry()

@@ -203,7 +203,7 @@ function go(t){TAB=t;render();scrollTo(0,0)}
 function render(){$('view').innerHTML=!SHOPON?vWelcome():vShop()}
 function vWelcome(){if(!SETUPASK&&!wifiNow().ssid){SETUPASK=true;askLoc()}return `<div class="card" style="margin-top:14px"><h3 style="margin:0 0 6px">أهلاً 👋</h3><div style="font-size:14px;color:var(--sub)">هذا التطبيق يدير <b>شبكة الضيوف</b> في راوتر المحل: الزبون يصوّر الـQR وياخذ نت فوراً، ويجيك إشعار تعطيه وقت أو ترفضه. ولا يطلع أحد إلا بضغطة منك.</div><div class="row"><button class="btn b-ok grow" onclick="shopSetup()">إعداد راوتر المحل</button></div></div>`}
 async function load(){$('rf').classList.add('spin');$('hs').textContent='جارٍ التحديث…';
- for(let i=0;i<4;i++){try{const j=await api({action:'shop_info'});if(j.ok){SHOPON=JSON.parse(j.message).configured;break}}catch(e){await new Promise(z=>setTimeout(z,1500))}}
+ for(let i=0;i<4;i++){try{const j=await api({action:'shop_info'});if(j.ok){const m=JSON.parse(j.message);SHOPON=m.configured;LAN=m.lan||'';break}}catch(e){await new Promise(z=>setTimeout(z,1500))}}
  if(SHOPON)await shopLoad();$('rf').classList.remove('spin');render()}
 function wifiNow(){try{if(window.Android&&Android.wifiInfo)return JSON.parse(Android.wifiInfo())}catch(e){}return {ssid:'',gw:''}}
 async function shopLoad(retry){try{const j=await api(retry===true?{action:'shop_state',retry:true}:{action:'shop_state'});SHP=j.ok?JSON.parse(j.message):{ok:false,err:j.error,need:j.need_password}}catch(e){SHP={ok:false,err:String(e)}}
@@ -257,8 +257,8 @@ function shopSetup(){const w=wifiNow();
  <details style="margin-top:8px"><summary style="color:var(--sub);font-size:13px">أو اكتب الباسورد هنا</summary>
  <div class="fr"><input class="in" id="ssp" type="password" placeholder="باسورد صفحة الراوتر"></div>
  <div class="row"><button class="btn b-ghost grow" onclick="shopSetupGo()">حفظ وتشغيل</button></div></details>`)}
-let RLM='';
-function routerLogin(mode){RLM=mode;const gw=($('ssl')&&$('ssl').value)||wifiNow().gw||'';
+let RLM='',LAN='';
+function routerLogin(mode){RLM=mode;const gw=(mode==='setup'&&$('ssl')&&$('ssl').value)||LAN||wifiNow().gw||'';
  if(window.Android&&Android.routerLogin)Android.routerLogin(gw);else toast('(معاينة) تنفتح صفحة الراوتر')}
 function onRouterLogin(p){if(!p){toast('ما صار دخول، ما تغيّر شي');return}
  if(RLM==='setup'&&$('ssp')){$('ssp').value=p;shopSetupGo();return}

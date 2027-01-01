@@ -9,12 +9,14 @@ import android.os.Looper;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -32,6 +34,11 @@ public class RouterLoginActivity extends Activity {
     private volatile String lastPwd = "";
     private volatile boolean done;
     private WebView web;
+    private final java.util.ArrayList<String> tries = new java.util.ArrayList<>();
+    private int tryIdx;
+    private LinearLayout fail;
+    private TextView failTxt;
+    private EditText addr;
 
     private static final String HOOK =
             "(function(){if(window.__rlHook)return;window.__rlHook=1;" +
@@ -47,6 +54,12 @@ public class RouterLoginActivity extends Activity {
         super.onCreate(b);
         Py.bindToWifi(this);
         String url = getIntent().getStringExtra(EXTRA_URL);
+        // عناوين نجرّبها بالترتيب: المحفوظ، بوابة الواي فاي، ثم اسم TP-Link المحلي
+        addTry(url);
+        String[] w = ShopService.wifi(this);
+        if (w[1] != null && !w[1].isEmpty()) addTry("http://" + w[1] + "/");
+        addTry("http://tplinkwifi.net/");
+        addTry("http://192.168.0.1/");
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -64,6 +77,31 @@ public class RouterLoginActivity extends Activity {
         bar.addView(close);
         root.addView(bar);
 
+        fail = new LinearLayout(this);
+        fail.setOrientation(LinearLayout.VERTICAL);
+        fail.setPadding(32, 24, 32, 24);
+        failTxt = new TextView(this);
+        failTxt.setTextSize(15);
+        fail.addView(failTxt);
+        addr = new EditText(this);
+        addr.setHint("عنوان صفحة الراوتر، مثل 192.168.0.1");
+        addr.setSingleLine(true);
+        addr.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_URI);
+        fail.addView(addr);
+        Button go = new Button(this);
+        go.setText("افتح");
+        go.setOnClickListener(v -> {
+            String a = addr.getText().toString().trim();
+            if (a.isEmpty()) return;
+            if (!a.startsWith("http")) a = "http://" + a;
+            if (!a.endsWith("/")) a = a + "/";
+            fail.setVisibility(android.view.View.GONE);
+            open(a);
+        });
+        fail.addView(go);
+        fail.setVisibility(android.view.View.GONE);
+        root.addView(fail);
+
         web = new WebView(this);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -78,6 +116,19 @@ public class RouterLoginActivity extends Activity {
             }
 
             @Override
+            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (!r.isForMainFrame() || done) return;
+                tryIdx++;
+                if (tryIdx < tries.size()) {
+                    open(tries.get(tryIdx));
+                } else {
+                    failTxt.setText("ما انفتحت صفحة الراوتر (" + e.getDescription() + ").\n"
+                            + "تأكد إن الهاتف متصل بواي فاي المحل، واكتب العنوان اللي تفتحه بالحاسبة:");
+                    fail.setVisibility(android.view.View.VISIBLE);
+                }
+            }
+
+            @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 // نراقب فقط: طلب بجلسة stok غير فارغة يعني الدخول نجح
                 if (!done && STOK.matcher(r.getUrl().toString()).find()) {
@@ -88,7 +139,8 @@ public class RouterLoginActivity extends Activity {
         });
         root.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
-        web.loadUrl(url == null || url.isEmpty() ? "http://192.168.0.1/" : url);
+        tryIdx = 0;
+        open(tries.get(0));
         // صفحات الراوتر الحديثة تبني خانة الباسورد بعد التحميل
         ui.postDelayed(new Runnable() {
             @Override
@@ -98,6 +150,18 @@ public class RouterLoginActivity extends Activity {
                 ui.postDelayed(this, 1500);
             }
         }, 1500);
+    }
+
+    private void addTry(String u) {
+        if (u == null) return;
+        u = u.trim();
+        if (u.isEmpty() || u.equals("http:///") || tries.contains(u)) return;
+        tries.add(u);
+    }
+
+    private void open(String u) {
+        Py.bindToWifi(this);        // صفحة الراوتر لازم تروح عبر الواي فاي، مو بيانات الهاتف
+        if (web != null) web.loadUrl(u);
     }
 
     class Bridge {
