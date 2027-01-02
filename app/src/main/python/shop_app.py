@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '2.1'
+VERSION = '2.2'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -468,7 +468,7 @@ def _guest_nets(c):
             continue
         g = (lambda k: _wv(d, form, k)) if wform == form else (lambda k: d.get(form + '_' + k))
         out.append({'form': form, 'wform': wform, 'band': band, 'enable': _on(en) if not isinstance(en, bool) else en,
-                    'ssid': g('ssid') or '', 'psk': g('psk_key') or ''})
+                    'ssid': g('ssid') or '', 'psk': g('psk_key') or '', 'raw': dict(d)})
     GUEST_DIAG['v'] = ' | '.join(diag)
     return out
 
@@ -603,6 +603,9 @@ def shop_guest(with_qr=True):
     if not on:
         raise ValueError(_guest_off_msg())
     n = on[0]
+    enc = str(_wv(n['raw'], n['form'], 'encryption') or '').lower()
+    if not n['psk'] and enc not in ('none', 'open', 'off', ''):
+        raise ValueError('ما گدرت أقرا باسورد شبكة الضيوف من الراوتر، فما أطلع QR ممكن يكون غلط.\n(للفحص: %s)' % _hide(GUEST_DIAG['v'], []))
     out = {'ssid': n['ssid'], 'psk': n['psk'], 'bands': [x['band'] for x in on if (x['ssid'], x['psk']) == (n['ssid'], n['psk'])],
            'text': ('WIFI:T:WPA;S:%s;P:%s;;' % (_qr_esc(n['ssid']), _qr_esc(n['psk']))) if n['psk'] else 'WIFI:T:nopass;S:%s;;' % _qr_esc(n['ssid'])}
     if with_qr:
@@ -610,22 +613,134 @@ def shop_guest(with_qr=True):
     return out
 
 
+def _scalar(v):
+    if isinstance(v, bool):
+        return 'on' if v else 'off'
+    if v is None:
+        return ''
+    return str(v)
+
+
+def _band_fields(raw, form):
+    """حقول موجة وحدة من نموذج قرأناه، بنفس أسمائها (مع البادئة أو بدونها)."""
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, (list, dict)) or k in ('operation',):
+            continue
+        out[k] = _scalar(v)
+    return out
+
+
+def _psk_key_name(fields, form):
+    if form + '_psk_key' in fields:
+        return form + '_psk_key'
+    if 'psk_key' in fields:
+        return 'psk_key'
+    return form + '_psk_key'
+
+
+def _hide(text, secrets_):
+    t = str(text)
+    t = re.sub(r'(psk_key|wpa_key|password|key)("?\s*[:=]\s*"?)[^",&\s}]*', r'\1\2***', t)
+    for sec in secrets_:
+        if sec:
+            t = t.replace(sec, '***')
+    return t
+
+
+def _guest_write_plans(on):
+    """طرق الحفظ بالترتيب: مثل صفحة الراوتر (كل الحقول) لكل موجة، ثم نموذج واحد للموجتين، ثم الباسورد وحده."""
+    plans = []
+    full = []
+    for n in on:
+        if n['wform'] != n['form']:
+            continue
+        f = _band_fields(n['raw'], n['form'])
+        if f:
+            full.append((n['form'], f))
+    if full:
+        plans.append(('full', full))
+    plans.append(('combined', None))
+    plans.append(('minimal', None))
+    return plans
+
+
 def shop_guest_password(pwd, push=True):
-    """يبدّل باسورد شبكة الضيوف بس (2.4 و5 إذا شغّالة). ما يلمس الشبكة الرئيسية ولا القوائم."""
+    """يبدّل باسورد شبكة الضيوف بس (2.4 و5 إذا شغّالة). ما يلمس الشبكة الرئيسية ولا القوائم.
+    يجرّب طرق الحفظ ويتأكد من الراوتر بعد كل وحدة، ويوقف عند أول طريقة تنجح."""
     check_wifi_password(pwd)
     r = shop_router()
+    diag = []
     with rlock('shop'):
         nets = call(r, _guest_nets)
         on = [n for n in nets if n['enable']]
         if not on:
             raise ValueError(_guest_off_msg())
-        for n in on:
-            call(r, lambda c, n=n: c.request('admin/wireless?form=' + n['wform'],
-                                             urlencode({'operation': 'write', n['form'] + '_psk_key': pwd})))
-        after = call(r, _guest_nets)
-    bad = [n['band'] for n in after if n['enable'] and n['psk'] != pwd]
-    if bad:
-        raise ValueError('الراوتر ما قبل الباسورد الجديد في: ' + '، '.join(bad))
+        olds = [n['psk'] for n in on]
+        if not all(olds):
+            raise ValueError('الراوتر ما يعطي باسورد شبكة الضيوف لما أقراه، فما أگدر أتأكد من التغيير.\n'
+                             'صوّر هذي الرسالة وابعثها.\n(للفحص: %s)' % _hide(GUEST_DIAG['v'], []))
+        forms = [n['form'] for n in on]
+        cfg_how = load_cfg().get('guest_write')
+        plans = _guest_write_plans(on)
+        if cfg_how:
+            plans.sort(key=lambda p: 0 if p[0] == cfg_how else 1)
+
+        def verify():
+            for wait in (3, 3, 4):
+                time.sleep(wait)
+                after = call(r, _guest_nets)
+                got = {n['form']: n['psk'] for n in after if n['enable']}
+                if all(got.get(f) == pwd for f in forms):
+                    return True
+            return False
+
+        ok_how = None
+        for how, data in plans:
+            try:
+                if how == 'full':
+                    for form, fields in data:
+                        body = dict(fields)
+                        body[_psk_key_name(body, form)] = pwd
+                        call(r, lambda c, form=form, body=body: c.request(
+                            'admin/wireless?form=' + form, urlencode(dict([('operation', 'write')] + list(body.items())))))
+                elif how == 'combined':
+                    shared = call(r, lambda c: _wf_read(c, 'guest'))
+                    if not shared:
+                        diag.append('combined: فارغ')
+                        continue
+                    body = {k: _scalar(v) for k, v in shared.items() if not isinstance(v, (list, dict)) and k != 'operation'}
+                    for f in forms:
+                        body[f + '_psk_key'] = pwd
+                    call(r, lambda c: c.request('admin/wireless?form=guest',
+                                                urlencode(dict([('operation', 'write')] + list(body.items())))))
+                else:
+                    for n in on:
+                        call(r, lambda c, n=n: c.request('admin/wireless?form=' + n['wform'],
+                                                         urlencode({'operation': 'write', n['form'] + '_psk_key': pwd})))
+            except (NeedPassword, Unreachable):
+                raise
+            except Exception as e:
+                diag.append('%s: %s' % (how, str(e)[:70]))
+                continue
+            if verify():
+                ok_how = how
+                break
+            diag.append('%s: انقبل بس ما تغيّر' % how)
+    if not ok_how:
+        try:
+            final = {n['form']: n for n in call(r, _guest_nets)}
+            moved = [n['band'] for n in on if final.get(n['form'], {}).get('psk') not in (None, n['psk'])]
+        except Exception:
+            moved = []
+        state = ('⚠️ باسورد %s تغيّر وغيره لا. شوفه بـ Tether.' % '، '.join(moved)) if moved else 'ما تغيّر شي، وشبكة الضيوف باقية مثل ما هي.'
+        raise ValueError('الراوتر ما حفظ الباسورد الجديد بأي طريقة جرّبتها. ' + state + '\n'
+                         'صوّر هذي الرسالة وابعثها.\n(للفحص: %s || %s)'
+                         % (_hide(' | '.join(diag), [pwd] + olds), _hide(GUEST_DIAG['v'], [pwd] + olds)))
+    cfg = load_cfg()
+    if cfg.get('guest_write') != ok_how:
+        cfg['guest_write'] = ok_how
+        save_cfg(cfg)
     msg = '✔ تبدّل باسورد الضيوف.'
     if push and load_cfg().get('shop_pc'):
         try:
@@ -633,6 +748,15 @@ def shop_guest_password(pwd, push=True):
         except Exception as e:
             msg += '\n⚠️ ما وصل الرمز الجديد للحاسبة: ' + str(e)[:80]
     return msg
+
+
+def shop_set_password(pwd):
+    """الباسورد اللي يكتبه صاحب المحل بنفسه لشبكة الضيوف."""
+    pwd = str(pwd or '')
+    msg = shop_guest_password(pwd, push=True)
+    g = shop_guest()
+    g['message'] = msg
+    return g
 
 
 # ---- ربط برنامج الحاسبة ----
@@ -829,6 +953,8 @@ def shop_action(a, body):
         return json.dumps(shop_new_customer(), ensure_ascii=False)
     if a == 'shop_end':
         return shop_end()
+    if a == 'shop_set_password':
+        return json.dumps(shop_set_password(body.get('password')), ensure_ascii=False)
     if a == 'shop_guest':
         return json.dumps(shop_guest(), ensure_ascii=False)
     if a == 'shop_pc_pair':
@@ -837,7 +963,7 @@ def shop_action(a, body):
         return shop_pc_push()
     if a == 'shop_forget':
         cfg = load_cfg()
-        for k in ('shop', 'shop_pc', 'shop_client', 'login_block', 'shop_since', 'shop_ended'):
+        for k in ('shop', 'shop_pc', 'shop_client', 'login_block', 'shop_since', 'shop_ended', 'guest_write'):
             cfg.pop(k, None)
         cfg.get('passwords', {}).pop('shop', None)
         save_cfg(cfg)

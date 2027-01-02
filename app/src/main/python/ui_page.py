@@ -220,7 +220,8 @@ function vShop(){const P=SHP||{};const m=stateMsg(P);if(m)return m;let h=`<div c
  const G=P.guests||[];
  h+=`<div class="row"><button class="btn b-ok grow" style="min-height:64px;font-size:19px" onclick="shopNew()">🆕 زبون جديد</button></div>
  <div class="row"><button class="btn b-bad grow" style="min-height:56px;font-size:17px" onclick="shopEnd()">⛔ إنهاء (قطع الزبائن)</button></div>
- <div class="acts"><button class="btn b-ghost" onclick="shopQR()">📱 الـQR الحالي</button><button class="btn b-ghost" onclick="shopPC()">🖥 الحاسبة${P.pc?' ✔':''}</button></div>`;
+ <div class="acts"><button class="btn b-ghost" onclick="shopQR()">📱 الـQR الحالي</button><button class="btn b-ghost" onclick="shopPC()">🖥 الحاسبة${P.pc?' ✔':''}</button></div>
+ <div class="acts"><button class="btn b-ghost" onclick="shopSetPw()">🔑 تغيير باسورد الضيوف</button></div>`;
  h+=`<div class="sec">متصلين بشبكة الضيوف الآن (${G.length})</div>`;
  if(!G.length)h+=`<div class="allok">${P.ended?'انتهى، ماكو زبون متصل':'ماكو زبون متصل بشبكة الضيوف'}</div>`;
  else h+='<div class="card" style="padding:4px 12px">'+G.map(g=>{const dv=g.vendor?(VK[g.vendor.kind]||'')+' '+vTxt(g.vendor):'جهاز';
@@ -228,12 +229,18 @@ function vShop(){const P=SHP||{};const m=stateMsg(P);if(m)return m;let h=`<div c
  h+=`<div style="color:var(--sub);font-size:12px;margin:10px 4px">«زبون جديد» يبدّل باسورد الضيوف ويطلع QR جديد، واللي قبله ينقطع. «إنهاء» يقطع الكل. القائمة البيضاء وأجهزتك وشبكة المحل الرئيسية ما تنلمس.</div>`;return h}
 async function shopNew(){const n=(SHP&&SHP.guests||[]).length;
  if(n&&!await dlg('زبون جديد؟\nالـ'+n+' المتصلين على شبكة الضيوف الآن راح ينقطعون.',{ok:'زبون جديد'}))return;
- if(BUSY)return;BUSY=true;toast('جارٍ تجهيز QR جديد…');try{const j=await api({action:'shop_new'});BUSY=false;
+ if(BUSY)return;BUSY=true;toast('جارٍ تجهيز QR جديد… (ممكن ياخذ نص دقيقة)');try{const j=await api({action:'shop_new'});BUSY=false;
   if(!j.ok){if(j.need_password){pwSheet();return}await dlg(j.error||'تعذّر',{info:true,danger:true});return}
   const q=JSON.parse(j.message);showQR(q,'🆕 زبون جديد');shopLoad()}catch(e){BUSY=false;toast('فشل: '+e)}}
 function shopEnd(){const n=(SHP&&SHP.guests||[]).length;
  act({action:'shop_end'},n?'إنهاء؟\nالـ'+n+' المتصلين على شبكة الضيوف ينقطعون، وما يرجعون إلا بـ«زبون جديد».':null,{ok:'إنهاء',danger:true,after:shopLoad})}
-function showQR(q,t){openSh(`<h2>${t||'📱 QR شبكة الضيوف'}</h2><div class="plan" style="text-align:center"><b style="font-size:17px">${esc(q.ssid)}</b> <small>(${esc((q.bands||[]).join(' و '))})</small>${wifiQrSvg(q.qr)}<small>يصوّره الزبون بالكاميرا ويتصل بدون كتابة باسورد</small></div>`)}
+function showQR(q,t){openSh(`<h2>${t||'📱 QR شبكة الضيوف'}</h2><div class="plan" style="text-align:center"><b style="font-size:17px">${esc(q.ssid)}</b> <small>(${esc((q.bands||[]).join(' و '))})</small>${wifiQrSvg(q.qr)}<div style="margin:6px 0">الباسورد: <b class="mac" dir="ltr" style="font-size:17px">${esc(q.psk||'بدون باسورد')}</b></div><small>يصوّره الزبون بالكاميرا ويتصل بدون كتابة باسورد، أو يكتب الباسورد</small></div>`)}
+function shopSetPw(){openSh(`<h2>🔑 تغيير باسورد الضيوف</h2><div style="color:var(--sub);font-size:13px">اكتب الباسورد اللي تريده لشبكة الضيوف (8 حروف أو أكثر، إنجليزي وأرقام). المتصلين بالباسورد القديم ينقطعون. الشبكة الأساسية والقائمة البيضاء ما تنلمس.</div>
+ <div class="fr"><input class="in" id="sgp" dir="ltr" autocomplete="off" autocapitalize="off" placeholder="الباسورد الجديد"><button class="btn b-ok" onclick="shopSetPwGo()">حفظ</button></div>`)}
+async function shopSetPwGo(){const p=($('sgp').value||'').trim();if(p.length<8){toast('8 حروف على الأقل');return}
+ if(BUSY)return;BUSY=true;toast('جارٍ الحفظ بالراوتر… (ممكن ياخذ نص دقيقة)');try{const j=await api({action:'shop_set_password',password:p});BUSY=false;
+  if(!j.ok){if(j.need_password){pwSheet();return}await dlg(j.error||'تعذّر',{info:true,danger:true});return}
+  showQR(JSON.parse(j.message),'🔑 تبدّل باسورد الضيوف');shopLoad()}catch(e){BUSY=false;toast('فشل: '+e)}}
 async function shopQR(){if(!SHOPON){shopSetup();return}openSh('<h2>📱 QR شبكة الضيوف</h2><div class="empty">جارٍ القراءة…</div>');try{const j=await api({action:'shop_guest'});if(!j.ok){openSh('<h2>QR الضيوف</h2><div class="empty">'+esc(j.error)+'</div>');return}const q=JSON.parse(j.message);
  showQR(q)}catch(e){toast('فشل: '+e)}}
 function shopPC(){openSh(`<h2>🖥 برنامج الحاسبة</h2><div style="color:var(--sub);font-size:13px">شغّل «شاشة QR المحل» على الحاسبة، واكتب هنا رمز الربط الظاهر عليها (مثل 205-82572، وتگدر تكتبه بدون الشارحة). التطبيق يدوّر على الحاسبة وحده إذا الرقم الأول تغيّر. بعدها كل ما تبدّل باسورد الضيوف يوصل الـQR الجديد للحاسبة وحده.</div>
@@ -266,7 +273,7 @@ function pwSheet(){openSh(`<h2>🔑 باسورد صفحة الراوتر</h2><di
  <div class="row"><button class="btn b-ok grow" onclick="routerLogin('pw')">🌐 ادخل من صفحة الراوتر</button></div>
  <details style="margin-top:8px"><summary style="color:var(--sub);font-size:13px">أو اكتب الباسورد هنا</summary><div class="fr"><input class="in" id="rpw" type="password" placeholder="الباسورد"></div>
  <div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_password',password:$('rpw').value},null,{after:()=>{closeSh();SHP={loading:true};render();shopLoad(true)}})">حفظ</button></div></details>`)}
-function settings(){openSh(`<h2>الإعدادات</h2>`+(SHOPON?`<button class="mi" onclick="pwSheet()">🔑 <span>باسورد صفحة الراوتر</span></button><button class="mi" onclick="shopPC()">🖥 <span>ربط برنامج الحاسبة</span><small>${SHP&&SHP.pc?'مربوط':''}</small></button><button class="mi" onclick="forget()">🗑 <span>إزالة راوتر المحل من التطبيق</span></button>`:`<button class="mi" onclick="shopSetup()">🏪 <span>إعداد راوتر المحل</span></button>`)
+function settings(){openSh(`<h2>الإعدادات</h2>`+(SHOPON?`<button class="mi" onclick="pwSheet()">🔑 <span>باسورد صفحة الراوتر</span></button><button class="mi" onclick="shopSetPw()">📶 <span>تغيير باسورد الضيوف</span></button><button class="mi" onclick="shopPC()">🖥 <span>ربط برنامج الحاسبة</span><small>${SHP&&SHP.pc?'مربوط':''}</small></button><button class="mi" onclick="forget()">🗑 <span>إزالة راوتر المحل من التطبيق</span></button>`:`<button class="mi" onclick="shopSetup()">🏪 <span>إعداد راوتر المحل</span></button>`)
  +`<div class="sec">المظهر</div>`+segP('theme','auto',[['auto','تلقائي'],['light','فاتح'],['dark','داكن']])
  +`<div class="sec">حجم الخط والأزرار</div>`+segP('size','l',[['n','عادي'],['l','كبير'],['xl','أكبر']])
  +`<div style="text-align:center;color:var(--sub);font-size:12px;margin-top:12px">مدير راوتر العمل · الإصدار __VERSION__</div>`)}
