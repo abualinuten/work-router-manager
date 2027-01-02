@@ -236,8 +236,8 @@ function shopEnd(){const n=(SHP&&SHP.guests||[]).length;
 function showQR(q,t){openSh(`<h2>${t||'📱 QR شبكة الضيوف'}</h2><div class="plan" style="text-align:center"><b style="font-size:17px">${esc(q.ssid)}</b> <small>(${esc((q.bands||[]).join(' و '))})</small>${wifiQrSvg(q.qr)}<small>يصوّره الزبون بالكاميرا ويتصل بدون كتابة باسورد</small></div>`)}
 async function shopQR(){if(!SHOPON){shopSetup();return}openSh('<h2>📱 QR شبكة الضيوف</h2><div class="empty">جارٍ القراءة…</div>');try{const j=await api({action:'shop_guest'});if(!j.ok){openSh('<h2>QR الضيوف</h2><div class="empty">'+esc(j.error)+'</div>');return}const q=JSON.parse(j.message);
  showQR(q)}catch(e){toast('فشل: '+e)}}
-function shopPC(){openSh(`<h2>🖥 برنامج الحاسبة</h2><div style="color:var(--sub);font-size:13px">شغّل «شاشة QR المحل» على الحاسبة، واكتب هنا رمز الربط الظاهر عليها (مثل 50-48213). بعدها كل ما تبدّل باسورد الضيوف يوصل الـQR الجديد للحاسبة وحده.</div>
- <div class="fr"><input class="in" id="spc" dir="ltr" inputmode="numeric" placeholder="رمز الربط"><button class="btn b-ok" onclick="act({action:'shop_pc_pair',code:$('spc').value},null,{after:shopLoad})">ربط</button></div>
+function shopPC(){openSh(`<h2>🖥 برنامج الحاسبة</h2><div style="color:var(--sub);font-size:13px">شغّل «شاشة QR المحل» على الحاسبة، واكتب هنا رمز الربط الظاهر عليها (مثل 205-82572، وتگدر تكتبه بدون الشارحة). التطبيق يدوّر على الحاسبة وحده إذا الرقم الأول تغيّر. بعدها كل ما تبدّل باسورد الضيوف يوصل الـQR الجديد للحاسبة وحده.</div>
+ <div class="fr"><input class="in" id="spc" dir="ltr" inputmode="tel" placeholder="مثل 205-82572"><button class="btn b-ok" onclick="act({action:'shop_pc_pair',code:$('spc').value},null,{after:shopLoad})">ربط</button></div>
  ${SHP&&SHP.pc?`<div class="row"><button class="btn b-ghost grow" onclick="act({action:'shop_pc_push'})">📤 أرسل الـQR للحاسبة الآن</button></div>`:''}`)}
 function askLoc(){try{if(window.Android&&Android.askLocation)Android.askLocation();else toast('(معاينة) يُطلب إذن الموقع')}catch(e){}setTimeout(()=>{SHOPON?shopLoad():render()},2500)}
 let SETUPASK=false;

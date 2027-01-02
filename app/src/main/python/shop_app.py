@@ -11,7 +11,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlencode
 
 
-VERSION = '2.0'
+VERSION = '2.1'
 CFG = os.path.expanduser('~/.config/shopapp.json')
 
 LOCK = threading.Lock()
@@ -430,18 +430,54 @@ def _shop_data():
     return c, c.setdefault('shop_sess', {}), c.setdefault('shop_seen', {})
 
 
+GUEST_DIAG = {'v': ''}
+
+
 def _guest_nets(c):
-    out = []
+    """يقرأ شبكة الضيوف. بعض الراوترات تخزنها بنموذج لكل موجة (guest_2g) وبعضها بنموذج واحد (guest)،
+    وإذا ما بان التشغيل بالنموذج ناخذه من صفحة الحالة."""
+    out, diag = [], []
+    shared = None
+    st = None
     for form, band in (('guest_2g', '2.4G'), ('guest_5g', '5G')):
+        d, wform = {}, form
         try:
             d = _wf_read(c, form)
-        except Exception:
+        except Exception as e:
+            diag.append('%s: %s' % (form, str(e)[:40]))
+        if _wv(d, form, 'enable') is None and _wv(d, form, 'ssid') is None:
+            if shared is None:
+                try:
+                    shared = _wf_read(c, 'guest')
+                except Exception as e:
+                    shared = {}
+                    diag.append('guest: %s' % str(e)[:40])
+            if shared.get(form + '_enable') is not None or shared.get(form + '_ssid') is not None:
+                d, wform = shared, 'guest'
+        en = _wv(d, form, 'enable') if wform == form else d.get(form + '_enable')
+        if en is None:
+            if st is None:
+                try:
+                    st = c.get_status()
+                except Exception:
+                    st = False
+            if st:
+                en = getattr(st, form + '_enable', None)
+        diag.append('%s[%s]: %s' % (form, wform, ','.join(sorted(k for k in d if 'psk' not in k and 'key' not in k))[:120] or 'فارغ'))
+        if not d and en is None:
             continue
-        if not d:
-            continue
-        out.append({'form': form, 'band': band, 'enable': _on(_wv(d, form, 'enable')),
-                    'ssid': _wv(d, form, 'ssid') or '', 'psk': _wv(d, form, 'psk_key') or ''})
+        g = (lambda k: _wv(d, form, k)) if wform == form else (lambda k: d.get(form + '_' + k))
+        out.append({'form': form, 'wform': wform, 'band': band, 'enable': _on(en) if not isinstance(en, bool) else en,
+                    'ssid': g('ssid') or '', 'psk': g('psk_key') or ''})
+    GUEST_DIAG['v'] = ' | '.join(diag)
     return out
+
+
+def _guest_off_msg():
+    return ('شبكة الضيوف مطفأة بالراوتر (أو ما گدرت أقراها).\n'
+            'شغّلها مرة وحدة من صفحة الراوتر: «لاسلكي» أو «متقدم ← لاسلكي» ← «شبكة الضيوف» ← تشغيل وحط لها اسم وباسورد ← حفظ.\n'
+            'إذا هي شغّالة أصلاً، صوّر هذي الرسالة وابعثها لي.\n'
+            '(للفحص: %s)' % (GUEST_DIAG['v'] or '-'))
 
 
 def shop_setup(body):
@@ -565,7 +601,7 @@ def shop_guest(with_qr=True):
         nets = call(r, _guest_nets)
     on = [n for n in nets if n['enable'] and n['ssid']]
     if not on:
-        raise ValueError('شبكة الضيوف مطفأة في راوتر المحل')
+        raise ValueError(_guest_off_msg())
     n = on[0]
     out = {'ssid': n['ssid'], 'psk': n['psk'], 'bands': [x['band'] for x in on if (x['ssid'], x['psk']) == (n['ssid'], n['psk'])],
            'text': ('WIFI:T:WPA;S:%s;P:%s;;' % (_qr_esc(n['ssid']), _qr_esc(n['psk']))) if n['psk'] else 'WIFI:T:nopass;S:%s;;' % _qr_esc(n['ssid'])}
@@ -582,9 +618,10 @@ def shop_guest_password(pwd, push=True):
         nets = call(r, _guest_nets)
         on = [n for n in nets if n['enable']]
         if not on:
-            raise ValueError('شبكة الضيوف مطفأة بالراوتر. شغّلها من صفحة الراوتر (الشبكة اللاسلكية ← شبكة الضيوف).')
+            raise ValueError(_guest_off_msg())
         for n in on:
-            call(r, lambda c: _wf_write(c, n['form'], psk_key=pwd))
+            call(r, lambda c, n=n: c.request('admin/wireless?form=' + n['wform'],
+                                             urlencode({'operation': 'write', n['form'] + '_psk_key': pwd})))
         after = call(r, _guest_nets)
     bad = [n['band'] for n in after if n['enable'] and n['psk'] != pwd]
     if bad:
@@ -599,32 +636,149 @@ def shop_guest_password(pwd, push=True):
 
 
 # ---- ربط برنامج الحاسبة ----
-def shop_pc_pair(code):
-    """الرمز الظاهر على الحاسبة بشكل «50-48213»: آخر رقم من عنوان الحاسبة، ثم رقم سري."""
-    m = re.fullmatch(r'\s*(\d{1,3})\s*[-–— ]\s*(\d{4,8})\s*', str(code or '').translate(AR_DIGITS))
-    if not m or not 1 <= int(m.group(1)) <= 254:
-        raise ValueError('اكتب الرمز كما يظهر على الحاسبة، مثل 50-48213')
-    ip = None
+PC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+
+
+def parse_pair_code(code):
+    """يقبل «205-82572» أو «20582572» أو «205 82572» أو بأرقام عربية، أو الرقم السري (5 أرقام) وحده.
+    يرجع (آخر رقم من عنوان الحاسبة أو None، الرقم السري)."""
+    t = str(code or '').translate(PC_DIGITS)
+    groups = re.findall(r'\d+', t)
+    if len(groups) >= 2 and 1 <= len(groups[-1]) and len(groups[-2]) <= 3:
+        octet, token = groups[-2], groups[-1]
+    elif len(groups) == 1:
+        d = groups[0]
+        if len(d) == 5:
+            octet, token = None, d
+        elif 6 <= len(d) <= 8:
+            octet, token = d[:-5], d[-5:]
+        else:
+            octet, token = None, None
+    else:
+        octet, token = None, None
+    if not token or not 4 <= len(token) <= 8 or (octet is not None and not 1 <= int(octet) <= 254):
+        raise ValueError('اكتب رمز الربط كما يظهر على الحاسبة، مثل 205-82572 (تگدر تكتبه بدون الشارحة: 20582572)')
+    return (int(octet) if octet is not None else None), token
+
+
+def _my_shop_ip():
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect((shop_router()['lan'], 80))
         ip = s.getsockname()[0]
         s.close()
+        return ip
     except Exception:
-        pass
-    if not ip:
-        raise Unreachable('لست على واي فاي المحل الآن')
-    pc = ip.rsplit('.', 1)[0] + '.' + m.group(1)
-    cfg = load_cfg()
-    cfg['shop_pc'] = {'ip': pc, 'token': m.group(2)}
-    save_cfg(cfg)
+        return None
+
+
+def _pc_http(ip, method, path, body=None, timeout=3.0):
+    import http.client
+    h = http.client.HTTPConnection(ip, SHOP_PC_PORT, timeout=timeout)
     try:
-        return '✔ رُبطت الحاسبة (%s).\n%s' % (pc, shop_pc_push())
-    except Exception as e:
-        cfg = load_cfg()
-        cfg.pop('shop_pc', None)
-        save_cfg(cfg)
-        raise ValueError('لم أصل للحاسبة %s: %s\nتأكد أن البرنامج يعمل عليها، وأنك سمحت له في جدار الحماية على «الشبكات الخاصة».' % (pc, str(e)[:80]))
+        h.request(method, path, body, {'Content-Type': 'application/json; charset=utf-8'} if body else {})
+        r = h.getresponse()
+        return r.status, r.read().decode('utf-8', 'replace')
+    finally:
+        h.close()
+
+
+def _pc_alive(ip, timeout=1.5):
+    try:
+        st, _ = _pc_http(ip, 'GET', '/ping', timeout=timeout)
+        return st == 200
+    except Exception:
+        return False
+
+
+def _pc_scan(prefix, skip=()):
+    """يدوّر على برنامج الحاسبة بكل عناوين شبكة المحل (ثواني قليلة)."""
+    found, lock = [], threading.Lock()
+    ips = [prefix + str(i) for i in range(1, 255) if prefix + str(i) not in skip]
+
+    def work(chunk):
+        for ip in chunk:
+            if _pc_alive(ip, 0.7):
+                with lock:
+                    found.append(ip)
+    ths = [threading.Thread(target=work, args=(ips[i::64],), daemon=True) for i in range(64)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join(15)
+    return sorted(found, key=lambda x: int(x.rsplit('.', 1)[1]))
+
+
+def _pc_check_token(ip, token):
+    """True صحيح، False غلط، None برنامج قديم ما يعرف الفحص."""
+    try:
+        st, _ = _pc_http(ip, 'POST', '/hello?t=' + token, b'{}')
+    except Exception:
+        return False
+    if st == 200:
+        return True
+    if st == 403:
+        return False
+    return None
+
+
+def _pc_find(token, octet=None):
+    """يرجع عنوان الحاسبة اللي رمزها صحيح، أو يرفع خطأ واضح."""
+    me = _my_shop_ip()
+    if not me:
+        raise Unreachable('الهاتف مو على واي فاي المحل الآن. اتصل بيه (وطفّي الهوت سبوت) وجرّب مرة ثانية.')
+    prefix = me.rsplit('.', 1)[0] + '.'
+    cands = []
+    if octet:
+        ip = prefix + str(octet)
+        if _pc_alive(ip):
+            cands.append(ip)
+    if not cands:
+        cands = _pc_scan(prefix, skip=(me,))
+    if not cands:
+        raise Unreachable(
+            'ما لگيت برنامج الحاسبة على شبكة المحل (%s*).\n'
+            'تأكد من 3 أشياء:\n'
+            '1) برنامج «شاشة QR المحل» شغّال على الحاسبة.\n'
+            '2) الحاسبة على شبكة المحل نفسها.\n'
+            '3) بالحاسبة: كلك يمين على أيقونة البرنامج جنب الساعة ← «السماح في جدار الحماية» ← نعم.' % prefix)
+    old = None
+    for ip in cands:
+        ok = _pc_check_token(ip, token)
+        if ok:
+            return ip, True
+        if ok is None and old is None:
+            old = ip
+    if old:
+        return old, None
+    raise ValueError('لگيت برنامج الحاسبة بس الرمز غلط. اكتب الرقم الظاهر بعد «رمز الربط» على الحاسبة نفسها.')
+
+
+def shop_pc_pair(code):
+    octet, token = parse_pair_code(code)
+    ip, checked = _pc_find(token, octet)
+    cfg = load_cfg()
+    cfg['shop_pc'] = {'ip': ip, 'token': token}
+    save_cfg(cfg)
+    msg = '✔ رُبطت الحاسبة (%s).' % ip
+    if checked is None:
+        msg += '\n(برنامج الحاسبة قديم: حدّثه من الملف الجديد حتى يشتغل أحسن)'
+    try:
+        msg += '\n' + shop_pc_push()
+    except NeedPassword:
+        msg += '\nالـQR يوصلها أول ما تضغط «زبون جديد».'
+    except ValueError as e:
+        if 'شبكة الضيوف مطفأة' in str(e):
+            return msg + '\nشبكة الضيوف مطفأة بالراوتر، فالـQR يوصل الحاسبة بعد ما تشغّلها وتضغط «زبون جديد».'
+        if 'bad token' in str(e) or '403' in str(e):
+            cfg = load_cfg()
+            cfg.pop('shop_pc', None)
+            save_cfg(cfg)
+            raise ValueError('الرمز غلط. اكتب الرقم الظاهر على الحاسبة نفسها.')
+        msg += '\nالـQR يوصلها أول ما تضغط «زبون جديد».'
+    except Exception:
+        msg += '\nالـQR يوصلها أول ما تضغط «زبون جديد».'
+    return msg
 
 
 def shop_pc_push():
@@ -632,16 +786,23 @@ def shop_pc_push():
     if not pc:
         raise ValueError('الحاسبة غير مربوطة')
     g = shop_guest(with_qr=False)
-    import http.client
     body = json.dumps({'ssid': g['ssid'], 'text': g['text'], 'qr': wifi_qr_matrix(g['ssid'], g['psk'])},
                       ensure_ascii=False).encode('utf-8')
-    h = http.client.HTTPConnection(pc['ip'], SHOP_PC_PORT, timeout=5)
-    h.request('POST', '/qr?t=' + pc['token'], body, {'Content-Type': 'application/json; charset=utf-8'})
-    resp = h.getresponse()
-    txt = resp.read().decode('utf-8', 'replace')
-    h.close()
-    if resp.status != 200:
-        raise ValueError('الحاسبة رفضت (%d): %s' % (resp.status, txt[:60]))
+
+    def send(ip):
+        st, txt = _pc_http(ip, 'POST', '/qr?t=' + pc['token'], body, timeout=5)
+        if st != 200:
+            raise ValueError('الحاسبة رفضت (%d): %s' % (st, txt[:60]))
+
+    try:
+        send(pc['ip'])
+    except (OSError, socket.timeout):
+        # يمكن الراوتر غيّر عنوان الحاسبة: ندوّر عليها بنفس الرمز
+        ip, _ = _pc_find(pc['token'])
+        send(ip)
+        cfg = load_cfg()
+        cfg['shop_pc'] = {'ip': ip, 'token': pc['token']}
+        save_cfg(cfg)
     return '✔ وصل رمز «%s» للحاسبة.' % g['ssid']
 
 

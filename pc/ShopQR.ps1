@@ -22,7 +22,12 @@ function Test-QrRows($rows) {
 
 # يرجع @{code; text; data} — data موجودة عند وصول رمز صحيح
 function Invoke-ShopRequest([string]$method, [string]$path, [string]$body, [string]$token) {
-    if ($method -eq 'GET' -and $path -like '/ping*') { return @{ code = 200; text = 'ok' } }
+    if ($method -eq 'GET' -and $path -like '/ping*') { return @{ code = 200; text = 'shopqr' } }
+    if ($method -eq 'POST' -and $path -like '/hello*') {
+        $h = ''
+        if ($path -match '[?&]t=([0-9]+)') { $h = $Matches[1] }
+        if ($h -eq $token) { return @{ code = 200; text = 'ok' } } else { return @{ code = 403; text = 'bad token' } }
+    }
     if ($method -ne 'POST' -or $path -notlike '/qr*') { return @{ code = 404; text = 'not found' } }
     $t = ''
     if ($path -match '[?&]t=([0-9]+)') { $t = $Matches[1] }
@@ -76,18 +81,44 @@ function Send-HttpResponse($st, [int]$code, [string]$text) {
 }
 
 function Get-WifiIP {
-    $best = $null
+    # نختار عنوان الحاسبة على شبكة الراوتر: الكرت اللي عنده بوابة (راوتر)، ونتجنب كرت الهوت سبوت (192.168.137.x)
+    $withGw = $null; $best = $null
     foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if ($n.OperationalStatus -ne 'Up' -or $n.NetworkInterfaceType -eq 'Loopback') { continue }
-        foreach ($a in $n.GetIPProperties().UnicastAddresses) {
+        $props = $n.GetIPProperties()
+        $gw = @($props.GatewayAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' -and $_.Address.ToString() -ne '0.0.0.0' })
+        foreach ($a in $props.UnicastAddresses) {
             if ($a.Address.AddressFamily -ne 'InterNetwork') { continue }
             $ip = $a.Address.ToString()
-            if ($ip.StartsWith('169.254.')) { continue }
-            if ($n.NetworkInterfaceType -eq 'Wireless80211') { return $ip }
+            if ($ip.StartsWith('169.254.') -or $ip.StartsWith('192.168.137.')) { continue }
+            if ($gw.Count -gt 0) {
+                if ($n.NetworkInterfaceType -eq 'Wireless80211') { return $ip }
+                if (-not $withGw) { $withGw = $ip }
+            }
             if (-not $best) { $best = $ip }
         }
     }
+    if ($withGw) { return $withGw }
     return $best
+}
+
+function Test-FirewallRule {
+    try { return [bool](Get-NetFirewallRule -Name ShopQR -ErrorAction SilentlyContinue) } catch { return $true }
+}
+
+function Add-FirewallRule {
+    # يطلب موافقة ويندوز (نعم) مرة وحدة: يسمح بمنفذ البرنامج 8799 من أجهزة شبكة المحل فقط،
+    # ويشيل قواعد «المنع» اللي ويندوز يسويها لـ PowerShell إذا انضغط «إلغاء» بسؤال الجدار قبل.
+    $cmd = @'
+Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -like '*\powershell.exe' } | Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Remove-NetFirewallRule
+Remove-NetFirewallRule -Name ShopQR -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name ShopQR -DisplayName ShopQR -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8799 -Profile Any -RemoteAddress LocalSubnet | Out-Null
+'@
+    $enc = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+    try {
+        Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + $enc) -Verb RunAs -WindowStyle Hidden -Wait
+        return (Test-FirewallRule)
+    } catch { return $false }
 }
 
 if ($env:SHOPQR_TEST) { return }   # للاختبار: تحميل الدوال فقط
@@ -104,11 +135,11 @@ if (-not $created) { exit }
 $Dir = Join-Path $env:APPDATA 'ShopQR'
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $CfgPath = Join-Path $Dir 'settings.json'
-$State = @{ token = ''; ssid = ''; qr = @(); visible = $true; x = -1; y = -1 }
+$State = @{ token = ''; ssid = ''; qr = @(); visible = $true; x = -1; y = -1; fwAsked = $false }
 if (Test-Path $CfgPath) {
     try {
         $c = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        foreach ($k in @('token', 'ssid', 'visible', 'x', 'y')) { if ($null -ne $c.$k) { $State[$k] = $c.$k } }
+        foreach ($k in @('token', 'ssid', 'visible', 'x', 'y', 'fwAsked')) { if ($null -ne $c.$k) { $State[$k] = $c.$k } }
         if (Test-QrRows $c.qr) { $State.qr = @($c.qr | ForEach-Object { [string]$_ }) }
     } catch {}
 }
@@ -187,7 +218,7 @@ function Show-Big {
 function Show-Pair {
     $code = Get-PairCode
     [System.Windows.Forms.MessageBox]::Show(
-        "رمز الربط: $code`n`nفي تطبيق مدير راوتر العمل: الزبائن ← الحاسبة ← اكتب الرمز ← ربط.`nالهاتف والحاسبة لازم يكونون على واي فاي المحل نفسه.",
+        "رمز الربط: $code`n`nفي تطبيق مدير راوتر العمل: الحاسبة ← اكتب الرمز ← ربط.`nالهاتف والحاسبة لازم يكونون على شبكة المحل نفسها.`nإذا التطبيق ما لگى الحاسبة: كلك يمين على الأيقونة جنب الساعة ← «السماح في جدار الحماية».",
         'ربط الحاسبة بالتطبيق', 'OK', 'Information') | Out-Null
 }
 
@@ -214,6 +245,7 @@ $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $miShow = $menu.Items.Add('إظهار / إخفاء الـQR')
 $miBig = $menu.Items.Add('تكبير الـQR')
 $miPair = $menu.Items.Add('رمز الربط بالتطبيق')
+$miFw = $menu.Items.Add('السماح في جدار الحماية')
 $miStart = New-Object System.Windows.Forms.ToolStripMenuItem('تشغيل مع ويندوز')
 $menu.Items.Add($miStart) | Out-Null
 $menu.Items.Add('-') | Out-Null
@@ -227,6 +259,10 @@ $miShow.Add_Click({ Set-Shown (-not $small.Visible) })
 $tray.Add_DoubleClick({ Set-Shown (-not $small.Visible) })
 $miBig.Add_Click({ Show-Big })
 $miPair.Add_Click({ Show-Pair })
+$miFw.Add_Click({
+    if (Add-FirewallRule) { [System.Windows.Forms.MessageBox]::Show('✔ صار مسموح. ارجع للتطبيق واضغط «ربط».', 'QR المحل') | Out-Null }
+    else { [System.Windows.Forms.MessageBox]::Show('ما تم السماح. لازم تضغط «نعم» لما ويندوز يسأل.', 'QR المحل') | Out-Null }
+})
 
 $lnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'ShopQR.lnk'
 $miStart.Checked = (Test-Path $lnk)
@@ -278,4 +314,9 @@ $miExit.Add_Click({
 })
 Update-View
 if ($State.visible) { $small.Show() }
+if (-not (Test-FirewallRule) -and -not $State.fwAsked) {
+    $State.fwAsked = $true; Save-State
+    $r = [System.Windows.Forms.MessageBox]::Show("حتى يگدر الهاتف يوصل لهذا البرنامج، ويندوز لازم يسمحله.`n`nاضغط «نعم» هنا، وبعدها «نعم» لما ويندوز يسأل.", 'QR المحل', 'YesNo', 'Question')
+    if ($r -eq 'Yes') { [void](Add-FirewallRule) }
+}
 [System.Windows.Forms.Application]::Run($ctx)
